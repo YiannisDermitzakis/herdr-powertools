@@ -228,7 +228,7 @@ export default class Spaces extends View {
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its place's key at the last look
     this.watching = new Map(); // local repos' pending folder watches
-    this.gitOff = false; // the Git state switch was off at the last visible tick
+    this.gitOff = false; // Off was seen (a visible tick, a read, a watch or a queue) since the last On tick
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -353,31 +353,31 @@ export default class Spaces extends View {
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
-  // Git state switched off. The first time: cancel the repo watches, drop queued reads and forget
-  // what was read, so a read still under way finds its place gone and drops its answer (`check()`).
-  // Every tick: take each place as no repo (null), as for a folder outside Git, and keep `at`
+  // Git state switched off, on each visible tick: cancel the repo watches, drop queued reads and
+  // forget what was read, so a read still under way finds its place gone and drops its answer
+  // (`check()`). Take each place as no repo (null), as for a folder outside Git, and keep `at`
   // current, so `arrange()` counts the places as known: the order settles, new spaces are placed at
   // once and a cd into a filed project still joins its folder, all by folder. Never leave a place
-  // out of `git` while off: an unknown place holds placement back. Returns whether anything changed.
+  // out of `git` while off: an unknown place holds placement back. Returns whether anything
+  // changed, a space's place included, so a cd is filed without waiting for another redraw.
   noGit(sp, ps) {
-    if (!this.gitOff) {
-      this.gitOff = true;
-      for (const pending of this.watching.values()) pending.cancel();
-      this.watching.clear();
-      this.pending.clear();
-      this.unsure.clear();
-      this.checked = {};
-    }
+    this.gitOff = true;
+    for (const pending of this.watching.values()) pending.cancel();
+    this.watching.clear();
+    this.pending.clear();
+    this.unsure.clear();
+    this.checked = {};
     const { locations } = spaceLocations(sp, ps);
-    const at = {}, git = {};
+    const before = this.at, at = {}, git = {};
     for (const s of sp) {
       const loc = locations.get(s.id);
       at[s.id] = loc.key;
       if (loc.cwd) git[loc.key] = null;
     }
     this.at = at;
+    const moved = sp.some((s) => before[s.id] !== at[s.id]);
     const keys = Object.keys(git);
-    if (keys.length === Object.keys(this.git).length && keys.every((k) => this.git[k] === null)) return false;
+    if (!moved && keys.length === Object.keys(this.git).length && keys.every((k) => this.git[k] === null)) return false;
     this.git = git;
     return true;
   }
@@ -576,6 +576,7 @@ export default class Spaces extends View {
   refreshGit(keys, cx) {
     // Off: a watch that fired or a read that finished queues nothing more.
     if (!gitEnabled()) {
+      this.gitOff = true;
       this.pending.clear();
       return;
     }
@@ -611,8 +612,14 @@ export default class Spaces extends View {
     this.checked[key] = null;
     try {
       const r = await gitState(cwd, on);
-      // Abandoned, or the switch went off meanwhile: never record the answer or start a watch.
-      if (!(key in this.checked) || !gitEnabled()) return;
+      if (!(key in this.checked)) return;
+      // The switch went off meanwhile, maybe while hidden (no `noGit()` tick yet): record nothing,
+      // start no watch, and leave the place unread so that switching back on reads it again.
+      if (!gitEnabled()) {
+        this.gitOff = true;
+        delete this.checked[key];
+        return;
+      }
       this.unsure.delete(key);
       if (r.code !== 0) {
         // Only Git's own "no" is remembered as no repo.
@@ -635,6 +642,11 @@ export default class Spaces extends View {
       if (!on) this.watch(repo, cx);
     } catch {
       if (!(key in this.checked)) return;
+      if (!gitEnabled()) {
+        this.gitOff = true;
+        delete this.checked[key];
+        return;
+      }
       // Keep any previous answer. A failed first read leaves the project
       // unknown until a retry succeeds, including while that retry runs.
       this.unsure.add(key);
@@ -651,7 +663,10 @@ export default class Spaces extends View {
         for (;;) {
           await current;
           if (this.watching.get(repo) !== current) return;
-          if (!gitEnabled()) break;
+          if (!gitEnabled()) {
+            this.gitOff = true;
+            break;
+          }
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;

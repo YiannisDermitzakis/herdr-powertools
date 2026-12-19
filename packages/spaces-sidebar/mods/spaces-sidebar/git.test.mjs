@@ -375,6 +375,43 @@ test("switched off while hidden, a watch that fires queues no read and ends", as
   assert.equal(panel.watching.size, 0);
 });
 
+test("a first read that ends while hidden and off is read again when Git comes back on", async () => {
+  const calls = [];
+  let finish;
+  const { tick, win, panel, features } = sidebar(["/a"], (_, args, { cwd }) => {
+    calls.push(cwd);
+    if (calls.length === 1) return new Promise(resolve => { finish = () => resolve(answer(cwd)); });
+    return answer(cwd);
+  });
+  tick();
+  win.visible = false;
+  features.space_git = false;
+  finish();
+  await flush();
+  tick();
+  features.space_git = true;
+  win.visible = true;
+  tick();
+  await flush();
+  assert.deepEqual(calls, ["/a", "/a"]);
+  assert.equal(panel.git[key("/a")].branch, "main");
+});
+
+test("with Git state off, a cd to a place another space already has redraws at once", async () => {
+  let notified = 0;
+  // Both folders stay in use, so only a space's place changes, not the set of places.
+  const { tick, panes, cx } = sidebar(["/a", "/b", "/b"], () => { throw new Error("no Git while off"); },
+    folderModel(), { space_git: false });
+  cx.notify = () => { notified++; };
+  tick();
+  notified = 0;
+  tick();
+  assert.equal(notified, 0);
+  panes[2].cwd = "/a";
+  tick();
+  assert.equal(notified, 1);
+});
+
 test("Git state back on reads every place again and watches its repo, without a restart", async () => {
   const calls = [];
   const { tick, panel, watches, features } = sidebar(["/a"], (_, args, { cwd }) => {
