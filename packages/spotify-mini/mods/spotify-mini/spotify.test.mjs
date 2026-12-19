@@ -139,19 +139,25 @@ test("a different host, track, corrupted store, or empty name cannot replace the
 });
 
 const helper = readFileSync(new URL("./macos.jxa", import.meta.url), "utf8");
-function desktop({ changed = false, denied = false, terminated = false, closed = false } = {}) {
+function desktop({ changed = false, denied = false, terminated = false, closed = false, quitting = false, exited = false } = {}) {
   const track = "spotify:track:" + id;
   const pid = 42;
   const presses = [];
   let front = "Herdr", current = track;
-  let didTerminate = false;
+  let didTerminate = exited;
   const target = { processIdentifier: String(pid), get isTerminated() { return didTerminate; } };
   const running = { count: closed ? "0" : "1", objectAtIndex: () => target };
   const workspace = { get frontmostApplication() { return { bundleIdentifier: front }; } };
+  const byBundle = [];
+  const gone = () => { if (quitting) throw Object.assign(new Error("Application can't be found."), { errorNumber: -2700 }); };
   const app = {
     running: () => !closed,
     activate() { front = "com.spotify.client"; },
-    currentTrack: { id: () => current },
+    playerState: () => (gone(), "paused"),
+    playerPosition: () => 12,
+    soundVolume: () => 40,
+    currentTrack: { id: () => (gone(), current), name: () => "Song", artist: () => "Band", album: () => "Album",
+      artworkUrl: () => "", duration: () => 180000 },
   };
   const events = { keystroke(key, { using }) {
     assert.equal(front, "com.spotify.client");
@@ -177,11 +183,33 @@ function desktop({ changed = false, denied = false, terminated = false, closed =
       kCGEventFlagMaskAlternate: "524288",
       kCGEventFlagMaskShift: "131072",
     },
-    Application: bundle => bundle === "com.spotify.client" ? app : events,
+    Application(target) {
+      if (target === "com.spotify.client") { byBundle.push(target); return app; }
+      return target === pid ? app : events;
+    },
   });
   vm.runInContext(helper, ctx);
-  return { send: (cmd, value) => JSON.parse(ctx.run([cmd, value])), track, pid, presses, front: () => front };
+  return { send: (cmd, value) => JSON.parse(ctx.run([cmd, value])), track, pid, presses, byBundle, front: () => front };
 }
+
+test("a state poll reads the running Spotify through its process, not its bundle", () => {
+  const d = desktop();
+  const state = d.send("state");
+  assert.equal(state.running, true);
+  assert.equal(state.paused, true);
+  assert.equal(state.track.id, d.track);
+  assert.deepEqual(d.byBundle, []);
+});
+
+test("a state poll that reaches Spotify after it quit reports it closed and never relaunches it", () => {
+  for (const options of [{ quitting: true }, { exited: true }, { closed: true }]) {
+    const d = desktop(options);
+    const state = d.send("state");
+    assert.equal(state.ok, true);
+    assert.equal(state.running, false);
+    assert.deepEqual(d.byBundle, []);
+  }
+});
 
 test("the explicit toggle posts Option–Shift–B directly to Spotify without activating it", () => {
   const d = desktop();

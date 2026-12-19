@@ -7,11 +7,28 @@ const BUNDLE = "com.spotify.client";
 const NOTE = "com.spotify.client.PlaybackStateChanged";
 const workspace = $.NSWorkspace.sharedWorkspace;
 
+// An Apple event sent to the bundle ID launches Spotify when it is not running.
+// Spotify posts a playback change as it quits, so a poll can find it still listed
+// and reach it only after it exits. Address the process ID instead: an event to a
+// process that has gone fails with -2700 and does not start Spotify again.
+const GONE = [-2700, -609, -600];
+
 function read() {
   const observed = Date.now();
+  const closed = { ok: true, running: false, observed };
   const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(BUNDLE);
-  if (!running.count) return { ok: true, running: false, observed };
-  const app = Application(BUNDLE);
+  const target = Number(running.count) ? running.objectAtIndex(0) : null;
+  if (!target || target.isTerminated) return closed;
+  const app = Application(Number(target.processIdentifier));
+  try {
+    return readFrom(app, observed);
+  } catch (e) {
+    if (GONE.includes(Number(e.errorNumber)) || target.isTerminated) return closed;
+    throw e;
+  }
+}
+
+function readFrom(app, observed) {
   const playback = String(app.playerState());
   let track = null;
   try {
@@ -24,7 +41,10 @@ function read() {
       track.duration = Number(item.duration()) / 1000;
       track.position = Number(app.playerPosition());
     }
-  } catch (_) { /* Spotify is open with nothing loaded. */ }
+  } catch (e) {
+    // Spotify is open with nothing loaded, unless it quit during the read.
+    if (GONE.includes(Number(e.errorNumber))) throw e;
+  }
   return { ok: true, running: true, playing: playback === "playing", paused: playback === "paused",
     volume: Number(app.soundVolume()), track, observed };
 }
