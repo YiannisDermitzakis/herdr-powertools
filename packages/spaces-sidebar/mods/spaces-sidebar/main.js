@@ -237,6 +237,7 @@ export default class Spaces extends View {
     this.over = null; // where it would land: { on: "space" | "folder" | "end", id?, folder?, pos? }
     this.keys = {}; // space -> what its place is remembered by (projectKey)
     this.lastKey = {}; // space -> its key the last time its git was known
+    this.lastAt = {}; // space -> its place's key at that time
     this.readySince = {}; // machine -> since when its layout has been readable
     this.unplaced = false; // a space is waiting for its git before it's put in the folders
     this.targets = new Map(); // machine ("" here) -> JSON of its space ids as last settled in the sidebar
@@ -770,16 +771,21 @@ export default class Spaces extends View {
       if (!main || !model.moveSpace(m, r.w.id, { folder: model.folderOf(m, main.w.id)?.id ?? null, after: main.w.id })) model.admit(m, r.w.id, keys[r.w.id]);
     }
     // A loose space that went into a filed project (a cd) joins that project's folder. Only a change
-    // seen while this runs counts: after a restart, spaces stay where they were left.
-    const last = {};
+    // seen while this runs counts: after a restart, spaces stay where they were left. And only when
+    // the space's folder changed: the Git state switch, or a folder becoming a repo, changes what
+    // names the project without a cd, and must not undo a move the person made.
+    const last = {}, lastAt = {}, wasAt = this.lastAt ?? {};
     for (const r of list) {
-      const id = r.w.id, before = this.lastKey[id];
+      const id = r.w.id, before = this.lastKey[id], where = loc(r.w).key;
       last[id] = r.known ? keys[id] : before;
+      lastAt[id] = r.known ? where : wasAt[id];
       if (!r.known || before === undefined || !keys[id] || keys[id] === before) continue;
+      if (wasAt[id] === where) continue;
       const f = model.folder(m, m.projects[keys[id]]);
       if (f && m.root.includes(id) && !nested(r)) model.moveSpace(m, id, { folder: f.id });
     }
     this.lastKey = last;
+    this.lastAt = lastAt;
     // A filed space keeps its project remembered there, also when what names the project changes
     // (its folder becomes a repo).
     for (const f of model.folders(m)) for (const id of f.spaces) {

@@ -435,6 +435,35 @@ test("with Git state off, a cd to a place another space already has redraws at o
   assert.equal(notified, 1);
 });
 
+test("a space moved out of its repo's folder while Git state is off stays out when Git comes back on", async () => {
+  const model = folderModel({ "space.folders": {
+    root: [{ id: "f", name: "f", on: null, spaces: ["0"] }, { id: "g", name: "g", on: null, spaces: [] }],
+    projects: { ["repo:" + key("/a/.git")]: "f", ["repo:" + key("/b/.git")]: "g" },
+  } });
+  const { tick, panel, panes, features } = sidebar(["/a"], (_, args, { cwd }) => answer(cwd), model);
+  tick();
+  await flush();
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, "f");
+  features.space_git = false;
+  tick();
+  panel.arrange();
+  panel.drop({ kind: "space", id: "0" }, { on: "end" });
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, undefined);
+  features.space_git = true;
+  tick();
+  await flush();
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, undefined);
+  // A real cd into another filed project still joins that project's folder.
+  panes[0].cwd = "/b";
+  tick();
+  await flush();
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, "g");
+});
+
 test("Git state back on reads every place again and watches its repo, without a restart", async () => {
   const calls = [];
   const { tick, panel, watches, features } = sidebar(["/a"], (_, args, { cwd }) => {
