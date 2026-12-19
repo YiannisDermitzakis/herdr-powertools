@@ -464,6 +464,32 @@ test("a space moved out of its repo's folder while Git state is off stays out wh
   assert.equal(model.folderOf(panel.tree, "0")?.id, "g");
 });
 
+test("back on, a cd within the repo and a drag out while the new read is pending keep the drag", async () => {
+  const model = folderModel({ "space.folders": {
+    root: [{ id: "f", name: "f", on: null, spaces: ["0"] }],
+    projects: { ["dir:" + key("/a")]: "f", ["repo:" + key("/a/.git")]: "f" },
+  } });
+  const held = [];
+  const { tick, panel, panes, features } = sidebar(["/a"], (_, args, { cwd }) =>
+    new Promise(resolve => held.push(() => resolve(answer("/a")))), model, { space_git: false });
+  tick();
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, "f");
+  features.space_git = true;
+  tick();
+  panel.arrange();
+  panes[0].cwd = "/a/sub";
+  tick();
+  panel.arrange();
+  panel.drop({ kind: "space", id: "0" }, { on: "end" });
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, undefined);
+  held.splice(0).forEach(done => done());
+  await flush();
+  panel.arrange();
+  assert.equal(model.folderOf(panel.tree, "0")?.id, undefined);
+});
+
 test("Git state back on reads every place again and watches its repo, without a restart", async () => {
   const calls = [];
   const { tick, panel, watches, features } = sidebar(["/a"], (_, args, { cwd }) => {

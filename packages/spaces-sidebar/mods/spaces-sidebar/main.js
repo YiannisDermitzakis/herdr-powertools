@@ -773,10 +773,16 @@ export default class Spaces extends View {
     // A loose space that went into a filed project (a cd) joins that project's folder. Only a change
     // seen while this runs counts: after a restart, spaces stay where they were left. And only when
     // the space's folder changed: the Git state switch, or a folder becoming a repo, changes what
-    // names the project without a cd, and must not undo a move the person made.
-    const last = {}, lastAt = {}, wasAt = this.lastAt ?? {};
+    // names the project without a cd, and must not undo a move the person made. The switch changes
+    // every key from one naming to the other, so after it flips the sidebar starts over as after a
+    // restart: a key recorded under the other naming is never compared with a new one.
+    const off = this.gitOff === true; // as the last tick applied it
+    const flipped = this.placedOff !== undefined && this.placedOff !== off;
+    this.placedOff = off;
+    const last = {}, lastAt = {};
+    const wasKey = flipped ? {} : this.lastKey, wasAt = flipped ? {} : this.lastAt ?? {};
     for (const r of list) {
-      const id = r.w.id, before = this.lastKey[id], where = loc(r.w).key;
+      const id = r.w.id, before = wasKey[id], where = loc(r.w).key;
       last[id] = r.known ? keys[id] : before;
       lastAt[id] = r.known ? where : wasAt[id];
       if (!r.known || before === undefined || !keys[id] || keys[id] === before) continue;
