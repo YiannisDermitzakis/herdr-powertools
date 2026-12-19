@@ -375,6 +375,29 @@ test("switched off while hidden, a watch that fires queues no read and ends", as
   assert.equal(panel.watching.size, 0);
 });
 
+test("switched off while hidden, the next tick cancels idle watches; on again, places are read anew", async () => {
+  const calls = [];
+  const { tick, win, watches, panel, features } = sidebar(["/a"], (_, args, { cwd }) => {
+    calls.push(cwd);
+    return answer(cwd);
+  });
+  tick();
+  await flush();
+  assert.deepEqual([...watches.keys()], ["/a/.git"]);
+  win.visible = false;
+  features.space_git = false;
+  tick();
+  assert.deepEqual([...watches.keys()], []);
+  assert.equal(panel.watching.size, 0);
+  features.space_git = true;
+  tick();
+  win.visible = true;
+  tick();
+  await flush();
+  assert.deepEqual(calls, ["/a", "/a"]);
+  assert.deepEqual([...watches.keys()], ["/a/.git"]);
+});
+
 test("a first read that ends while hidden and off is read again when Git comes back on", async () => {
   const calls = [];
   let finish;

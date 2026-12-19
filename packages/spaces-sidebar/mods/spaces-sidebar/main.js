@@ -271,6 +271,7 @@ export default class Spaces extends View {
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => {
       if (window()?.visible) this.checkNew(cx);
+      else if (!gitEnabled()) this.stopGit(); // switched off while hidden: no idle watch is kept
       else if (this.pending.size) this.refreshGit([], cx); // existing watches still fire while hidden
     });
   }
@@ -353,6 +354,17 @@ export default class Spaces extends View {
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
+  // Off, seen by any tick (visible or hidden): cancel the repo watches, drop queued reads and forget
+  // what was read, so a read under way drops its answer.
+  stopGit() {
+    this.gitOff = true;
+    for (const pending of this.watching.values()) pending.cancel();
+    this.watching.clear();
+    this.pending.clear();
+    this.unsure.clear();
+    this.checked = {};
+  }
+
   // Git state switched off, on each visible tick: cancel the repo watches, drop queued reads and
   // forget what was read, so a read still under way finds its place gone and drops its answer
   // (`check()`). Take each place as no repo (null), as for a folder outside Git, and keep `at`
@@ -361,12 +373,7 @@ export default class Spaces extends View {
   // out of `git` while off: an unknown place holds placement back. Returns whether anything
   // changed, a space's place included, so a cd is filed without waiting for another redraw.
   noGit(sp, ps) {
-    this.gitOff = true;
-    for (const pending of this.watching.values()) pending.cancel();
-    this.watching.clear();
-    this.pending.clear();
-    this.unsure.clear();
-    this.checked = {};
+    this.stopGit();
     const { locations } = spaceLocations(sp, ps);
     const before = this.at, at = {}, git = {};
     for (const s of sp) {
