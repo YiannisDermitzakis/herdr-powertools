@@ -251,6 +251,7 @@ export default class PowerToolsSettings extends View {
         spotify_mini: spotify,
         machine_stats: stats,
         container_discovery: spaces,
+        space_git: spaces,
         database_explorer: database,
         agent_tasks: list || spaces,
         issues,
@@ -291,6 +292,7 @@ export default class PowerToolsSettings extends View {
         ...stats,
         feature("database_explorer", "Database Explorer", "Browse local databases and run SQL in the current space."),
         feature("container_discovery", "Docker and DDEV in Spaces", "Find and control containers. Agent Usage has its own devcontainer setting."),
+        feature("space_git", "Git state in Spaces", "Show each space's branch and ahead/behind, and keep spaces of one repo together. Runs git as agents finish."),
         feature("agent_tasks", "Agent tasks", "Show each agent's task list under it, in the agents list or under its space, read from its session log."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Right panel")).child(card(t, [

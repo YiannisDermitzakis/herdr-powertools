@@ -42,7 +42,7 @@ Each feature has a page with everything it does: every key, limit and edge case.
 
 The `herdr-powertools` layout puts Editor, Files, Search, Git, Issues and Databases together on the tab bar and shows all of the above, with the panes you're not in faded and the dividers lit on hover. The repository also includes my key bindings and settings, notes for coding agents, and the [scripts that take these pictures](docs/screenshots/README.md).
 
-Open **[Power Tools Settings](docs/powertools-settings.md) → Features** from the command palette to turn Spotify Mini, Machine stats, Agent Usage or Docker and DDEV in Spaces on or off. You can also choose how often to refresh stats. These preferences apply across layouts. **Settings → Look** controls pane gaps, the sidebar button, space marks and how agents and helpers appear.
+Open **[Power Tools Settings](docs/powertools-settings.md) → Features** from the command palette to turn Spotify Mini, Machine stats, Agent Usage, Docker and DDEV in Spaces or Git state in Spaces on or off. You can also choose how often to refresh stats. These preferences apply across layouts. **Settings → Look** controls pane gaps, the sidebar button, space marks and how agents and helpers appear.
 
 ## The tour
 

@@ -22,6 +22,14 @@ A space's row also says what runs in it:
 - **Agents.** The number on the space's avatar counts its agents. Its color shows the most urgent status, with a ring for idle. An idle agent [marked unread](unread-agents.md) counts as done. When a helper needs you, the warning shows on the space, the rail and any folded folder above it. A helper without a pane leaves the count unchanged.
 - **Containers.** The DDEV projects and Docker Compose stacks of the space’s project show as buttons at the row’s end, with a site icon for DDEV and a whale for Docker. Green means running. A Compose stack can be green after its required setup services finish successfully. Amber marks a partly running or unhealthy stack. Click a button to start or stop its stacks, or use the space menu for one stack at a time. A Compose-based dev container has its own button. Existing containers start with `start`, a stack that has never been started uses `up -d`, and stopping uses `stop`. Discovery uses `sh`, `find` and Unix-style paths, which limits native Windows support.
 
+Turn off **Git state in Spaces** in **[Power Tools Settings](powertools-settings.md) → Features** to stop running Git for the spaces and watching their repos. A read already running finishes, but its answer is dropped. Turn it back on and every space's repo is read again, without restarting Herdr. While it is off:
+
+- Rows show no branch and no ahead and behind counts.
+- Worktree spaces are no longer drawn under their repo's space.
+- A space is filed and remembered by its folder, not its repo. A new space in another folder of the same repo does not join that repo's folder by itself.
+- The space menu has no New, Open or Remove worktree. **New worktree…** and **Open worktree…** in the tab bar's **+** menu still work.
+- Containers are looked for, and **Open in** opens, the space's current folder, not its repo's top folder. A terminal in a subfolder finds no Compose file at the repo's root.
+
 Turn off **Docker and DDEV in Spaces** in **[Power Tools Settings](powertools-settings.md) → Features** to stop scanning project folders and checking containers on every machine. The buttons and menu items disappear. Running containers keep running. To also skip Docker when the usage dashboard opens, turn off [Collect devcontainer usage](usage.md#collection) or disable Agent Usage.
 
 Right-click a running local DDEV project for **Open site** and **Open Mailpit**. **Open Adminer** appears when DDEV reports a running Adminer service with a web address. Each link opens in your default browser at the URL DDEV reports for that project, including custom ports. Mailpit uses the project’s DDEV router.

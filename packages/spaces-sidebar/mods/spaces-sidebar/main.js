@@ -109,6 +109,9 @@ const FALLBACK = 60000;
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
 const AT_ONCE = 6;
+// The Git state switch (shared `powertools.features`, `space_git`, on unless false). Off: no Git reads
+// and no repo watches; every place counts as no repo (see `noGit()`).
+const gitEnabled = () => (shared("powertools.features") ?? {}).space_git !== false;
 // Containers: each machine's stack lists and a project folder's stack files are polled at separate
 // intervals while Herdr is in front (stacks.js).
 const STACK_POLL = 15000;
@@ -225,6 +228,7 @@ export default class Spaces extends View {
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its place's key at the last look
     this.watching = new Map(); // local repos' pending folder watches
+    this.gitOff = false; // the Git state switch was off at the last visible tick
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -275,8 +279,12 @@ export default class Spaces extends View {
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, panes());
-    if (due.size || this.pending.size) this.refreshGit(due, cx);
+    if (gitEnabled()) {
+      // Back on: every place is read again, which also starts its repo's watch.
+      if (this.gitOff) [this.gitOff, this.git, this.checked] = [false, {}, {}];
+      const due = this.due(now, sp, panes());
+      if (due.size || this.pending.size) this.refreshGit(due, cx);
+    } else if (this.noGit(sp, panes())) this.gitChanged = true;
     if (this.gitChanged || sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now) || this.unplaced) cx.notify();
     this.gitChanged = false;
   }
@@ -343,6 +351,35 @@ export default class Spaces extends View {
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
+  }
+
+  // Git state switched off. The first time: cancel the repo watches, drop queued reads and forget
+  // what was read, so a read still under way finds its place gone and drops its answer (`check()`).
+  // Every tick: take each place as no repo (null), as for a folder outside Git, and keep `at`
+  // current, so `arrange()` counts the places as known: the order settles, new spaces are placed at
+  // once and a cd into a filed project still joins its folder, all by folder. Never leave a place
+  // out of `git` while off: an unknown place holds placement back. Returns whether anything changed.
+  noGit(sp, ps) {
+    if (!this.gitOff) {
+      this.gitOff = true;
+      for (const pending of this.watching.values()) pending.cancel();
+      this.watching.clear();
+      this.pending.clear();
+      this.unsure.clear();
+      this.checked = {};
+    }
+    const { locations } = spaceLocations(sp, ps);
+    const at = {}, git = {};
+    for (const s of sp) {
+      const loc = locations.get(s.id);
+      at[s.id] = loc.key;
+      if (loc.cwd) git[loc.key] = null;
+    }
+    this.at = at;
+    const keys = Object.keys(git);
+    if (keys.length === Object.keys(this.git).length && keys.every((k) => this.git[k] === null)) return false;
+    this.git = git;
+    return true;
   }
 
   // A space's project folder: its repo's top, else where it is. `loc`: its spaceLocations() entry.
@@ -537,6 +574,11 @@ export default class Spaces extends View {
   // Fill free slots without waiting for the slowest place. A change during
   // a read stays pending until that particular place is free again.
   refreshGit(keys, cx) {
+    // Off: a watch that fired or a read that finished queues nothing more.
+    if (!gitEnabled()) {
+      this.pending.clear();
+      return;
+    }
     for (const k of keys) this.pending.add(k);
     for (const key of this.pending) {
       if (this.checking.size >= AT_ONCE) break;
@@ -569,7 +611,8 @@ export default class Spaces extends View {
     this.checked[key] = null;
     try {
       const r = await gitState(cwd, on);
-      if (!(key in this.checked)) return;
+      // Abandoned, or the switch went off meanwhile: never record the answer or start a watch.
+      if (!(key in this.checked) || !gitEnabled()) return;
       this.unsure.delete(key);
       if (r.code !== 0) {
         // Only Git's own "no" is remembered as no repo.
@@ -608,6 +651,7 @@ export default class Spaces extends View {
         for (;;) {
           await current;
           if (this.watching.get(repo) !== current) return;
+          if (!gitEnabled()) break;
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;

@@ -9,7 +9,7 @@ import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 const source = name => new URL(name, import.meta.url);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function sidebar(folders, exec, model = {}) {
+function sidebar(folders, exec, model = {}, features = {}) {
   const spaces = folders.map((folder, i) => ({ id: String(i), folder, tabs: [{ id: i }] }));
   const panes = spaces.map((_, i) => ({ tab: i, pane: i, terminal: "t" + i, program: { agent: true }, status: "working" }));
   const machines = [{ name: null, layout: "ready" }];
@@ -20,7 +20,10 @@ function sidebar(folders, exec, model = {}) {
     timer: { every: (ms, fn) => timers.set(ms, fn) },
     notify() {}, spawn: fn => fn(cx),
   };
-  const host = { exec, window: () => win, settings: () => ({ wsl: win.wsl }) };
+  const host = {
+    exec, window: () => win, settings: () => ({ wsl: win.wsl }),
+    shared: k => (k === "powertools.features" ? features : undefined),
+  };
   const { sh, needsGit } = functionsFrom(source("sh.js"), host, ["sh", "needsGit"]);
   const panel = view(source("main.js"), {
     ...host, sh, needsGit, Date: { now: () => now }, model, props: () => null,
@@ -41,7 +44,7 @@ function sidebar(folders, exec, model = {}) {
   panel.refreshMachines = () => {};
   panel.init({}, cx);
   const tick = (ms = 250) => { now += ms; timers.get(250)(cx); };
-  return { panel, spaces, panes, machines, win, watches, tick, cx };
+  return { panel, spaces, panes, machines, win, watches, tick, cx, features };
 }
 
 const key = (cwd, on = null) => JSON.stringify([on, cwd]);
@@ -50,10 +53,13 @@ const answer = (cwd, branch = "main", common = cwd + "/.git") =>
   ok([cwd, common, "refs/heads/" + branch, "0\t0"].map(value => value + "\n").join("\0"));
 
 function savedFolders() {
-  const shared = { "space.folders": {
+  return folderModel({ "space.folders": {
     root: ["1", ...["directory", "repository", "chosen"].map(id => ({ id, name: id, on: null, spaces: [] }))],
     projects: { ["dir:" + key("/repo")]: "directory", ["repo:" + key("/repo/.git")]: "repository" },
-  } };
+  } });
+}
+
+function folderModel(shared = {}) {
   return functionsFrom(source("model.js"), {
     shared: k => shared[k], setShared: (k, value) => { shared[k] = value; },
   }, ["load", "save", "subfolders", "parentOf", "has", "admit", "moveSpace", "file",
@@ -320,6 +326,74 @@ test("no hidden or inactive fallback poll, live watches still work and cancel on
   tick();
   await flush();
   assert.equal(calls.length, 4);
+});
+
+test("Git state off: no reads or watches, a read under way can't start one, spaces are filed by folder", async () => {
+  const calls = [];
+  let finish;
+  const { tick, panes, panel, watches, features } = sidebar(["/a", "/b"], (_, args, { cwd }) => {
+    calls.push(cwd);
+    if (cwd === "/b") return new Promise(resolve => { finish = () => resolve(answer(cwd)); });
+    return answer(cwd);
+  }, folderModel());
+  tick();
+  await flush();
+  assert.deepEqual([...watches.keys()], ["/a/.git"]);
+  features.space_git = false;
+  tick();
+  assert.deepEqual([...watches.keys()], []);
+  finish();
+  await flush();
+  assert.deepEqual([...watches.keys()], []);
+  assert.equal(panel.watching.size, 0);
+  assert.equal(panel.git[key("/a")], null);
+  assert.equal(panel.git[key("/b")], null);
+  panel.arrange();
+  assert.equal(panel.keys["0"], "dir:" + key("/a"));
+  // Agent turns end and the fallback minute passes: still no Git.
+  for (const p of panes) p.status = "idle";
+  tick(61000);
+  await flush();
+  assert.deepEqual(calls, ["/a", "/b"]);
+});
+
+test("switched off while hidden, a watch that fires queues no read and ends", async () => {
+  const calls = [];
+  const { tick, win, watches, panel, features } = sidebar(["/a"], (_, args, { cwd }) => {
+    calls.push(cwd);
+    return answer(cwd);
+  });
+  tick();
+  await flush();
+  win.visible = false;
+  features.space_git = false;
+  watches.get("/a/.git")(["HEAD"]);
+  await flush();
+  tick();
+  await flush();
+  assert.deepEqual(calls, ["/a"]);
+  assert.equal(panel.watching.size, 0);
+});
+
+test("Git state back on reads every place again and watches its repo, without a restart", async () => {
+  const calls = [];
+  const { tick, panel, watches, features } = sidebar(["/a"], (_, args, { cwd }) => {
+    calls.push(cwd);
+    return answer(cwd, "feat/x");
+  }, folderModel(), { space_git: false });
+  tick();
+  await flush();
+  assert.deepEqual(calls, []);
+  panel.arrange();
+  assert.equal(panel.keys["0"], "dir:" + key("/a"));
+  features.space_git = true;
+  tick();
+  await flush();
+  assert.deepEqual(calls, ["/a"]);
+  assert.equal(panel.git[key("/a")].branch, "feat/x");
+  assert.deepEqual([...watches.keys()], ["/a/.git"]);
+  panel.arrange();
+  assert.equal(panel.keys["0"], "repo:" + key("/a/.git"));
 });
 
 test("machines keep separate identities, failed reads keep the last result until reconnect or retry", async () => {
