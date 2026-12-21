@@ -56,6 +56,8 @@ import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
 
 const currentKey = enabled => collectionKey(enabled, quotaPrefs(shared));
+// Imported views without Codex's: the built-in row's and every Codex file's (codexViewsOf()).
+const withoutCodex = views => Object.fromEntries(Object.entries(views ?? {}).filter(([id]) => id !== "codex" && !id.startsWith("q:codex:")));
 const displayName = (id, view) => view?.label ?? AGENTS[id] ?? subscriptionName(id, shared("names.hidden") === true);
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const SNAPSHOT_V = 6;
@@ -694,13 +696,15 @@ export default class Usage extends View {
     // the saved session reading, and the rows that split a linked reading
     // from those the snapshot kept. Never restore an old combined account.
     const w = snap.weeks.codex;
-    const codex = this.data?.codex ?? (snap.codex && { ...snap.codex, weeks: w?.earlier,
+    const codex = this.data?.codex ?? (snap.codex && { ...snap.codex, weeks: w?.earlier, acct: snap.acct?.codex,
       week: w?.end ? { pct: w.pct, resets: w.end, samples: w.samples, trail: w.readings, restarts: w.restarts } : null });
     const rows = this.data?.rows ?? digestRows(snap.codexRows, "codex");
     this.codexViews = this.codexViewsOf(codex, rows, snap.quotas ?? [], prefs, Date.now(), snap.at);
   }
 
-  // Codex's views with its online readings (the files linked with them too), at `now`.
+  // Codex's views with its online readings (the files linked with them too), at `now`. They are made
+  // from every Codex file, so they replace the files-only ones (`withoutCodex()`): with an online
+  // reading in the input, a file of its account can belong to another group than it did without.
   codexViewsOf(codex, rows, quotas, prefs, now, snapshotAt = now) {
     if (!prefs.codexSources.length) return {};
     const files = quotas.filter(q => q.provider === "codex");
@@ -758,9 +762,13 @@ export default class Usage extends View {
     // A reading linked to a built-in agent is drawn in that agent's place, with its projects:
     // the colors go by what is drawn. Codex's online readings are linked at each rebuild
     // (buildCodexViews()), from the rows kept in the snapshot.
-    const linksCodex = on.includes("codex") && Object.values(prefs.links).includes("codex");
+    // A source of Codex's account joins it without a link, an online one maybe after this scan.
+    const acct = data.codex?.acct;
+    const linksCodex = on.includes("codex") && (Object.values(prefs.links).includes("codex") ||
+      Boolean(acct) && (prefs.codexOnline || quotas.some(q => q.provider === "codex" && q.acct === acct)));
     const codexRows = linksCodex ? windowDigest(data.rows, "codex", now) : null;
-    const linked = { ...imports, ...this.codexViewsOf(data.codex, data.rows, quotas, quotaPrefs(shared), now), ...accounts };
+    const codexViews = this.codexViewsOf(data.codex, data.rows, quotas, quotaPrefs(shared), now);
+    const linked = { ...(quotaPrefs(shared).codexSources.length ? withoutCodex(imports) : imports), ...codexViews, ...accounts };
     const drawn = dashboardWeeks(weeks, prefs.online);
     for (const [id, w] of Object.entries(linked)) if (w.split && on.includes(id)) drawn[id] = w;
     const order = byDanger(Object.values(drawn).map((w) => ({ w, block: w.none ? null : limitBlock(w.pct, w.end, windowOf(w), now, prefs.schedule) })));
@@ -796,6 +804,8 @@ export default class Usage extends View {
     const snap = {
       v: SNAPSHOT_V, at: now, tz: data.tz, collectDevcontainers: withDevcontainers, agents: on, rules: rulesSig(rules, prices), weeks, claims,
       quotas, quotasAt: docs[0].doc.quotasAt, imports, online, scanAt: t0, cacheAt: docs[0].doc.cacheAt, accounts, links: prefs.links, claudeInstalled: docs[0].doc.claudeInstalled === true,
+      // The built-in rows' account digests, for the widget and for Codex's online readings to merge by.
+      acct: { claude: data.claude?.acct, codex: acct },
       codex: lx ? { at: lx.at, plan: lx.plan ?? null, primary: lx.primary ?? null, secondary: lx.secondary ?? null } : null,
       ...(codexRows && { codexRows }),
       ranges, year, projects, machines: status,
@@ -1061,7 +1071,8 @@ export default class Usage extends View {
     const s = this.snap;
     const now = s?.at ?? Date.now();
     const codex = this.codexSig === JSON.stringify(prefs.codexSources) ? this.codexViews : null;
-    const weeks = { ...dashboardWeeks(s?.weeks, prefs.online), ...s?.imports, ...codex, ...(prefs.copilotOnline && s?.accounts) };
+    const imports = codex && prefs.codexSources.length ? withoutCodex(s?.imports) : s?.imports;
+    const weeks = { ...dashboardWeeks(s?.weeks, prefs.online), ...imports, ...codex, ...(prefs.copilotOnline && s?.accounts) };
     for (const id of Object.keys(weeks)) {
       weeks[id] = linkedViewAt(weeks[id], wallTime);
     }

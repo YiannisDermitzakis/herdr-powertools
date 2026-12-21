@@ -131,6 +131,21 @@ test('rejects invalid and oversized files without hiding a good 0% reading', t =
   assert.deepEqual(run(now, '--limits', '--no-state').quotas, [quota]);
 });
 
+test('an account digest is forwarded when well formed, and a bad one drops only itself', t => {
+  const { put, run } = fixture(t);
+  const acct = 'a1'.repeat(32);
+  put('good.json', { ...quota, account: 'one', acct });
+  for (const [i, bad] of ['A1'.repeat(32), 'a1'.repeat(31), 'a1'.repeat(33), 42, null].entries()) {
+    put(`bad-${i}.json`, { ...quota, account: `bad-${i}`, acct: bad });
+  }
+  for (const flags of [['--limits', '--no-state'], ['--limits'], []]) {
+    const quotas = run(now, ...flags).quotas;
+    assert.equal(quotas.length, 6, flags.join(' '));
+    assert.equal(quotas.find((q) => q.account === 'one').acct, acct);
+    assert.deepEqual(quotas.filter((q) => 'acct' in q).map((q) => q.account), ['one']);
+  }
+});
+
 test('ignores symlinks to files and directories', { skip: process.platform === 'win32' }, t => {
   const { home, dir, run } = fixture(t);
   const other = path.join(home, 'elsewhere');

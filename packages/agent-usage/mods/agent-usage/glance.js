@@ -13,6 +13,10 @@
 // The limits step also reads independent local quota files. Only explicit opt-ins add
 // online Codex, Agy or Copilot quota commands to the five-minute poll.
 //
+// Readings carry their account digest (`acct`) for subscriptions.js to merge same-account
+// sources. Claude's comes with the limits step. The limits step reads no Codex: its account is
+// the last collection's (the dashboard's publication, else its snapshot).
+//
 // Each subscription has a row for its most urgent window. The shared footer previews the
 // hovered row. The rail keeps every icon and percentage, with the full reading on hover.
 
@@ -68,7 +72,7 @@ function snapshotCodex(s) {
   return {
     at: lx?.at ?? null,
     week: w?.end || w?.stale ? { pct: w.pct ?? null, resets: w.end ?? w.stale, windowMs: WEEK_MS, samples: w.samples ?? [], at: w.at } : null,
-    shorts, short: shorts[0] ?? null,
+    shorts, short: shorts[0] ?? null, ...(s?.acct?.codex && { acct: s.acct.codex }),
   };
 }
 
@@ -108,7 +112,9 @@ function compactQuotas(files) {
 
 function snapshotLimits(s) {
   const quotas = compactQuotas(s.quotas);
-  return { at: s.at, agents: s.agents, scanAt: s.scanAt, cacheAt: s.cacheAt, claude: snapshotWeek(s.weeks.claude), codex: snapshotCodex(s),
+  const claude = snapshotWeek(s.weeks.claude);
+  if (claude && s.acct?.claude) claude.acct = s.acct.claude;
+  return { at: s.at, agents: s.agents, scanAt: s.scanAt, cacheAt: s.cacheAt, claude, codex: snapshotCodex(s),
     copilot: snapshotCopilot(s), agy: snapshotAgy(s.weeks.agy), quotas, quotasAt: s.quotasAt, online: s.online ?? [] };
 }
 
@@ -189,6 +195,12 @@ export default class Glance {
     if (doc?.limits?.copilot !== undefined && cacheAt >= (next.cacheAt ?? 0) && this.enabled.includes("copilot")) {
       next.cacheAt = cacheAt;
       next.copilot = doc.limits.copilot;
+    }
+    // Claude's account as this poll read it, for Settings to group by without a dashboard.
+    const claude = doc?.limits?.claude;
+    if (claude !== undefined && this.enabled.includes("claude") && at >= (next.acctAt ?? 0)) {
+      next.acctAt = at;
+      next.claudeAcct = claude?.acct ?? null;
     }
     if (onlineCopilot && now >= (next.onlineAt ?? 0)) {
       this.copilotOnlineAt = next.onlineAt = now;
@@ -279,11 +291,12 @@ export default class Glance {
       }
       const collected = shared(DASHBOARD_LIMITS)?.claude;
       // The limits step's reading is the newest of the collector's rule: it stands. Read from the
-      // file alone, the local stat only has whole seconds: keep the collected peak for the same week.
+      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
+      // of the same account.
       if (on("claude")) {
         if (local?.checked) this.reading = local;
         else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
-          if (local.resets && local.resets === collected?.resets) local.pct = Math.max(local.pct, collected.pct);
+          if (local.resets && local.resets === collected?.resets && local.acct === collected.acct) local.pct = Math.max(local.pct, collected.pct);
           this.reading = local;
         } else this.reading = collected ?? null;
       }
@@ -315,7 +328,7 @@ export default class Glance {
 
   updateShown(now) {
     const shown = this.rows(now, this.prefs);
-    this.allHidden = !shown.length && Object.keys(this.prefs.hidden).length > 0 && this.rows(now, { ...this.prefs, hidden: {} }).length > 0;
+    this.allHidden = !shown.length && Object.keys(this.prefs.hidden).length > 0 && this.rows(now, { ...this.prefs, showHidden: true }).length > 0;
     const sig = JSON.stringify([shown, this.allHidden]);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -355,7 +368,8 @@ export default class Glance {
       if (c === null) return null;
       if (c && typeof c === "object") {
         const w = c.week;
-        return w || c.fiveHour ? { pct: w?.pct ?? null, resets: w?.resets ?? null, samples: w?.samples ?? [], fiveHour: c.fiveHour ?? null, at: c.at ?? null, checked: true } : null;
+        return w || c.fiveHour ? { pct: w?.pct ?? null, resets: w?.resets ?? null, samples: w?.samples ?? [], fiveHour: c.fiveHour ?? null, at: c.at ?? null,
+          ...(typeof c.acct === "string" && { acct: c.acct }), checked: true } : null;
       }
     } catch {}
     let reading, at = null;
@@ -382,7 +396,9 @@ export default class Glance {
       try { snap = snapshotCodex(JSON.parse(await readTextFile(SNAPSHOT()) ?? "null")); } catch {}
     }
     if (!usageOn() || id !== this.pollId) return null;
-    if (!file?.week && !file?.short && (!snap?.at || this.codex?.week?.at > snap.at)) return this.codex;
+    // The session tail names no account: the last collection's stands for it.
+    const acct = snap ? snap.acct : this.codex?.acct;
+    if (!file?.week && !file?.short && (!snap?.at || this.codex?.week?.at > snap.at)) return this.codex && acct !== this.codex.acct ? { ...this.codex, acct } : this.codex;
     const pick = (k, a, b) => {
       const x = codexPick(a && { at: file.at, r: a }, b && { at: snap.at, r: b }, this.codexKeep[k]);
       this.codexKeep[k] = x.keep;
@@ -400,7 +416,7 @@ export default class Glance {
     };
     const a = byDuration(file), b = byDuration(snap);
     const shorts = [...new Set([...a.keys(), ...b.keys()])].map(ms => pick(ms, a.get(ms), b.get(ms))).filter(Boolean);
-    return { week: pick("week", file?.week, snap?.week), shorts, short: shorts[0] ?? null };
+    return { week: pick("week", file?.week, snap?.week), shorts, short: shorts[0] ?? null, ...(acct && { acct }) };
   }
 
   // A transient failure leaves the last known reading with its original timestamp.

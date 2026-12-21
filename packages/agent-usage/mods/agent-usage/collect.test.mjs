@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { prepare, weekView } from './reduce.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1265,6 +1266,25 @@ test('limits', () => {
     week: { pct: 9, resets: 1795969395000, trail: [[Date.parse('2026-11-20T09:02:00Z'), 6], [Date.parse('2026-11-21T10:05:00Z'), 9]], restarts: [], samples: [] },
     weeks: [],
   });
+});
+
+test('limits.codex names the ChatGPT login by its digest, from the home read', (t) => {
+  const auth = path.join(fx.home, '.codex', 'auth.json');
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-home-'));
+  t.after(() => { fs.rmSync(auth, { force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); });
+  assert.equal('acct' in base.limits.codex, false);
+  fs.writeFileSync(auth, JSON.stringify({ tokens: { account_id: 'made-up-codex-account', id_token: 'made-up-token' } }));
+  // CODEX_HOME is the user's own home's: a --home fixture never reads it.
+  fs.writeFileSync(path.join(elsewhere, 'auth.json'), JSON.stringify({ tokens: { account_id: 'made-up-elsewhere' } }));
+  const d = run(fx.home, ['--no-state', '--no-devcontainers'], 'file', { CODEX_HOME: elsewhere });
+  assert.equal(d.limits.codex.acct, createHash('sha256').update('agent-usage-account:codex:made-up-codex-account').digest('hex'));
+  assert.deepEqual({ ...d.limits.codex, acct: undefined }, { ...base.limits.codex, acct: undefined });
+  const kept = run(fx.home, ['--state', path.join(elsewhere, 'state'), '--no-devcontainers']);
+  assert.equal(kept.limits.codex.acct, d.limits.codex.acct);
+  for (const doc of [d, kept]) assert.doesNotMatch(JSON.stringify(doc), /made-up/);
+  // An API key login has no account id: no acct.
+  fs.writeFileSync(auth, JSON.stringify({ OPENAI_API_KEY: 'made-up-key', tokens: null }));
+  assert.equal('acct' in run(fx.home, ['--no-state', '--no-devcontainers']).limits.codex, false);
 });
 
 test('recent: what each project spent in the last 60 and 15 minutes, with and without ripgrep', () => {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { events } from "../../../../docs/tests/mod-view.mjs";
 import { AGENTS, CODEX_QUOTA_NETWORK, AGY_QUOTA_NETWORK, COPILOT_QUOTA_NETWORK, quotaAgentsOn } from "./usage-agents.js";
 import { mergeAgy, codexFiveHour, beginCheck, beginCodexCheck, POLL_SOURCES, settingsSources, ONLINE_CHECKS, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId } from "./subscriptions.js";
-import { widgetRows, dur } from "./limits.js";
+import { widgetRows, dur, codexPick, sampledCodexWeek } from "./limits.js";
 import { WEEK_MS, HOUR_MS } from "./pace.js";
 
 const source = new URL("glance.js", import.meta.url);
@@ -421,4 +421,47 @@ test("WSL launches both limits polls with the installed collector and their own 
     [[file, "--limits", "--no-claude"], 20_000],
     [[file, "--agy-limits", "--agy-quota-network"], 35_000],
   ]);
+});
+
+test("the poll keeps each built-in reading's account: Claude's from the limits step, Codex's from the last collection", async () => {
+  const now = Date.now(), acct = n => String(n).repeat(64);
+  const week = { pct: 30, resets: now + WEEK_MS };
+  const pi = { provider: "claude", source: "pi", account: "a", acct: acct(1), at: now, week: { pct: 34, resets: now + WEEK_MS } };
+  const cli = { provider: "codex", source: "CLI", key: "k", machine: null, acct: acct(2), at: now, week: { pct: 50, resets: now + WEEK_MS } };
+  const state = { [CODEX_QUOTA_NETWORK]: true, "agent-usage.codexSources": [cli],
+    [dashboard]: { at: now - 1000, codex: { at: now - 1000, week: { ...week, at: now - 1000, windowMs: WEEK_MS }, shorts: [], acct: acct(2) } } };
+  const { mod, cx } = widget(state, { exec: async (_cmd, args) => ({ code: 0, stdout: JSON.stringify(args.includes("--limits")
+    ? { at: now, quotasAt: now, quotas: [pi], limits: { claude: { at: now, week, acct: acct(1) } } } : {}) }),
+    sh: async () => ({ code: 0, stdout: "" }), codexPick, sampledCodexWeek });
+  await mod.look(cx, true, true);
+  assert.equal(mod.reading.acct, acct(1));
+  assert.equal(mod.codex.acct, acct(2));
+  // Each source of the same account is its built-in row's reading, with no link.
+  const rows = mod.render(cx);
+  assert.deepEqual(rows.map(r => [r.agent, r.pct]), [["claude", 34], ["codex", 50]]);
+  // Settings sees the poll's account without a dashboard collection of Claude.
+  assert.equal(settingsSources(k => state[k]).claude.acct, acct(1));
+  // Another login on the statusline: the file stays apart.
+  mod.readLimits = async () => ({ at: now + 1, quotasAt: now + 1, quotas: [pi], limits: { claude: { at: now + 1, week, acct: acct(3) } } });
+  await mod.look(cx, true, true);
+  assert.deepEqual(mod.render(cx).map(r => [r.agent, r.pct]), [["claude", 30], ["codex", 50], [quotaId(pi), 34]]);
+  assert.equal(settingsSources(k => state[k]).claude.acct, acct(3));
+  // An older collected reading of another account is never given the poll's account.
+  state[dashboard] = { ...state[dashboard], claude: { pct: 61, resets: now + WEEK_MS, at: now - 1000, acct: acct(1) } };
+  assert.deepEqual(settingsSources(k => state[k]).claude, { acct: acct(3) });
+  state[dashboard].claude.acct = acct(3);
+  assert.equal(settingsSources(k => state[k]).claude.pct, 61);
+});
+
+test("the cache file alone keeps the collected peak of the same week only for the same account", async () => {
+  const now = Date.now(), acct = n => String(n).repeat(64), resets = now + WEEK_MS;
+  const state = { [dashboard]: { at: now - 1000, claude: { pct: 60, resets, at: now - 1000, acct: acct(1) } } };
+  const { mod, cx } = widget(state, { exec: async () => ({ code: 1, stdout: "" }), sh: async () => ({ code: 0, stdout: "" }) });
+  const file = (n) => async () => ({ pct: 10, resets, samples: [], fiveHour: null, at: null, acct: acct(n) });
+  mod.readClaude = file(2);
+  await mod.look(cx, true, true);
+  assert.equal(mod.reading.pct, 10);
+  mod.readClaude = file(1);
+  await mod.look(cx, true, true);
+  assert.equal(mod.reading.pct, 60);
 });

@@ -60,7 +60,9 @@
 //             codexOnline: optional five-hour and weekly account windows, separate from sessions
 //             copilotOnline: optional CLI snapshot, isolated from the cache and its history
 //   cacheAt   local Copilot cache scan time, including scans that find no entry
-//   quotas    additional readings from local files, by source, provider and optional account
+//   quotas    additional readings from local files, by source, provider and optional account, with
+//             `acct` when the file names the account (accountDigest)
+//   limits.claude.acct, limits.codex.acct, limits.codexOnline.acct: the same digest, when known
 //   quotasAt  time of that directory scan, even when it found no readings
 //   claudeInstalled  true when Claude Code's projects directory is present locally
 //   top       the TOP_MOST biggest sessions by tokens of the last TOP_DAYS, both agents, no eval run,
@@ -673,6 +675,20 @@ async function readOpenCode(file) {
 
 // ---------------------------------------------------------------- Optional quota commands
 
+// The account a reading is of, the same whichever tool read it, so the app can show one
+// subscription once (`acct`). provider: Agent Usage's slug (claude, codex), not the tool's. Only
+// this digest leaves the producer: never the raw id, email or name.
+const ACCT = /^[0-9a-f]{64}$/;
+const accountDigest = (provider, id) => createHash('sha256').update(`agent-usage-account:${provider}:${id}`).digest('hex');
+
+// Codex CLI's ChatGPT login, read at collection time: `tokens.account_id` of its auth.json. An API
+// key login has none. CODEX_HOME only for the user's own home, never for a --home fixture.
+function codexAcct(home, customHome) {
+  const dir = !customHome && process.env.CODEX_HOME ? process.env.CODEX_HOME : path.join(home, '.codex');
+  const id = readJson(path.join(dir, 'auth.json'))?.tokens?.account_id;
+  return typeof id === 'string' && id ? accountDigest('codex', id) : null;
+}
+
 function quotaCommand(name, home, customHome) {
   const mock = process.env['HERDR_USAGE_' + name.toUpperCase()];
   if (mock) {
@@ -851,7 +867,9 @@ function codexObservation(result, at) {
   if (!limits || limits.limitName || (limits.limitId != null && limits.limitId !== 'codex')) {
     return key ? { codexAccountKey: key } : null;
   }
-  const reading = { at, key, provider: 'codex', source: 'CLI' };
+  // `key` stays as it was: saved links name it. `acct` is the account's, as every producer has it.
+  const acct = key && accountDigest('codex', result.accountId);
+  const reading = { at, key, ...(acct && { acct }), provider: 'codex', source: 'CLI' };
   for (const w of [limits.primary, limits.secondary]) {
     const mins = w?.windowDurationMins;
     const name = mins === 300 ? 'fiveHour' : mins === 10080 ? 'week' : null;
@@ -2924,8 +2942,9 @@ function claudeLimits(home) {
     const r = claudeStep(null, obs);
     week = { pct: r.pct, resets, samples: r.samples, trail: [], restarts: [] };
   }
-  // `obs` is the history step's (claudeWeek) and is taken out before printing.
-  return { at: Math.round(st.mtimeMs), fiveHour, week, weeks: [], obs };
+  // `obs` is the history step's (claudeWeek) and is taken out before printing. `acct`: the
+  // account Claude Code is signed in to, as the bundled statusline helper found it.
+  return { at: Math.round(st.mtimeMs), fiveHour, week, weeks: [], obs, ...(typeof c.acct === 'string' && ACCT.test(c.acct) && { acct: c.acct }) };
 }
 
 // The statusline's `week.seen`: { session id: [its last reading, when it moved there] }.
@@ -3031,11 +3050,19 @@ function claudeStep(prev, obs) {
 // The current window's claudeStep against what limits.json keeps (`l`): its trail in claudeWeeks,
 // its restarts, the reading on hold and the statusline's `seen` of the last look in claudeChecks. Sets the reading, its samples, trail and
 // restarts, and the earlier weeks on `limits`, and takes its `obs` out. → { key, changed }
+// The history is one account's (`claudeAcct`, the statusline's `acct`): a reading of another
+// account starts it over, so no week of one account is shown for another, one with the same reset
+// time included. History kept before accounts were recorded is the first account's.
 function claudeWeek(l, limits) {
+  let key = null, changed = false;
+  if (ACCT.test(limits.acct ?? '') && l.claudeAcct !== limits.acct) {
+    if (l.claudeAcct !== undefined) l.claudeWeeks = l.claudeChecks = null;
+    l.claudeAcct = limits.acct;
+    changed = true;
+  }
   if (!l.claudeWeeks || typeof l.claudeWeeks !== 'object') l.claudeWeeks = {};
   if (!l.claudeChecks || typeof l.claudeChecks !== 'object') l.claudeChecks = {};
   const weeks = l.claudeWeeks, checks = l.claudeChecks;
-  let key = null, changed = false;
   if (limits.week && limits.week.resets !== null && limits.obs) {
     key = String(limits.week.resets);
     const ck = checks[key] && typeof checks[key] === 'object' ? checks[key] : {};
@@ -3074,6 +3101,8 @@ function quotaObservation(q, now) {
   if (!Number.isSafeInteger(q.at) || q.at < 1e12 || q.at > now) return;
   const reading = { v: 1, source: q.source, provider: q.provider, at: q.at };
   if (q.account) reading.account = q.account;
+  // A malformed account digest is the producer's bug: the reading stays, as one of no known account.
+  if (typeof q.acct === 'string' && ACCT.test(q.acct)) reading.acct = q.acct;
   for (const [name, hours] of [['week', 168], ['fiveHour', 5]]) {
     const w = q[name];
     if (w === undefined) continue;
@@ -3216,7 +3245,7 @@ function extraWeeks(l, agy, quotas, now) {
 }
 
 const limitsState = (l) => ({
-  v: STATE_V, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, codexWeeks: l.codexWeeks ?? {},
+  v: STATE_V, claudeAcct: l.claudeAcct, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, codexWeeks: l.codexWeeks ?? {},
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });
 
@@ -3879,7 +3908,11 @@ async function main(argv) {
     cpCache, openCode?.sessions, agy?.transcripts);
   const limits = on('claude') ? claudeLimits(home) : null;
   const codex = res.codexLimits;
-  if (codex) codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
+  if (codex) {
+    const acct = codexAcct(home, customHome);
+    if (acct) codex.acct = acct;
+    codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
+  }
   // Copilot on with no reading at all: an empty one, so history() still gives its earlier months;
   // left out again when there are none.
   let copilot = res.copilotLimits ?? (on('copilot') && stateDir ? { at: null, entitlement: null, unlimited: false, month: null, months: [] } : null);
