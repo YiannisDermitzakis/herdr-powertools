@@ -465,3 +465,17 @@ test("the cache file alone keeps the collected peak of the same week only for th
   await mod.look(cx, true, true);
   assert.equal(mod.reading.pct, 60);
 });
+
+test("a hidden Agy or online Copilot reading alone says the limits are hidden, not missing", () => {
+  const now = Date.now(), week = { at: now, pct: 75, resets: now + WEEK_MS };
+  const off = { "agent-usage.claude": false, "agent-usage.codex": false };
+  const agy = { ...off, "agent-usage.copilot": false, [AGY_QUOTA_NETWORK]: true, [HIDDEN_QUOTAS]: { agy: true },
+    [dashboard]: { at: now, agy: { gemini: { label: "Agy Gemini", at: now, week } } } };
+  const copilot = { ...off, [COPILOT_QUOTA_NETWORK]: true, [HIDDEN_QUOTAS]: { "cli:copilot:": true },
+    [dashboard]: { at: now, online: [{ machine: null, at: now, pct: 42, resets: now + WEEK_MS, start: now - WEEK_MS }] } };
+  for (const state of [agy, copilot]) {
+    const { mod, cx } = widget(state);
+    assert.deepEqual(mod.render(cx), []);
+    assert.equal(mod.allHidden, true);
+  }
+});

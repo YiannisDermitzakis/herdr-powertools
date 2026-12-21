@@ -1325,3 +1325,88 @@ test("Settings shows a same-account source as merged and keeps it apart on reque
   const masked = [...details].find(([, detail]) => /^Same account as Claude/.test(detail))[0];
   assert.doesNotMatch(masked, /example/);
 });
+
+test("a hidden destination takes no part in the automatic merge either; a link into it still holds", () => {
+  const own = { ...claude, acct: acct(1) }, same = { ...pi, acct: acct(1) };
+  const ids = (native, quotas, opts) => subscriptionReadings(native, quotas, opts, now).map(x => x.id);
+  assert.deepEqual(ids({ claude: own }, [same], { hidden: { claude: true } }), [id]);
+  // Codex with nothing of its own, hidden: its provider's one account doesn't make the row.
+  const omp = { provider: "codex", source: "omp", account: acct(9).slice(0, 12), acct: acct(9), at: now - 100, week: { pct: 28, resets } };
+  assert.deepEqual(ids({}, [omp], { hidden: { codex: true } }), [quotaId(omp)]);
+  // The owner's link: Show of the destination controls both.
+  assert.deepEqual(ids({ claude: own }, [same], { hidden: { claude: true }, links: { [id]: "claude" } }), []);
+});
+
+test("a source goes with the group its destination joined, however it got there", () => {
+  // D reads the built-in account; L (linked to D) and E (no link) read another one.
+  const d = { ...pi, account: "d", acct: acct(1) }, l = { ...pi, account: "l", acct: acct(2) }, e = { ...pi, account: "e", acct: acct(2) };
+  const links = { [quotaId(l)]: quotaId(d) };
+  const groups = subscriptions.sourceGroups({ claude: { ...claude, acct: acct(1) } }, [d, l, e], { links });
+  assert.deepEqual([groups.get(quotaId(l)), groups.get(quotaId(e))], [{ id: "claude", how: "link" }, { id: "claude", how: "auto" }]);
+  assert.deepEqual(subscriptionReadings({ claude: { ...claude, acct: acct(1) } }, [d, l, e], { links }, now).map(x => x.id), ["claude"]);
+  // A self-linked destination stays apart, with what was linked into it.
+  const apart = subscriptions.sourceGroups({ claude: { ...claude, acct: acct(1) } }, [d, l, e], { links: { ...links, [quotaId(d)]: quotaId(d) } });
+  assert.deepEqual([apart.get(quotaId(d)).id, apart.get(quotaId(l)).id, apart.get(quotaId(e)).id], [quotaId(d), quotaId(d), quotaId(d)]);
+});
+
+test("the dashboard groups its saved views again when a source is shown or hidden", async () => {
+  const same = { ...pi, acct: acct(1) };
+  const doc = { rows: [], quotas: [same], limits: { claude: { ...claude, acct: acct(1) } } };
+  const state = { [HIDDEN_QUOTAS]: { [id]: true } };
+  const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const drawn = m => [m.reading().weeks.claude.source, m.reading().weeks[id]?.pct];
+  assert.deepEqual(drawn(mod), [undefined, undefined]);
+  const snapshot = JSON.stringify(mod.snap);
+  state[HIDDEN_QUOTAS] = {};
+  const { cx, settle } = events();
+  mod.followCodex(cx);
+  await settle();
+  assert.deepEqual(drawn(mod), ["Pi", undefined]);
+  // A restored snapshot of the other visibility draws no group of it until a collection.
+  const restored = panel(state, { home: () => "/fixture", readTextFile: async () => snapshot });
+  await restored.restore(events().cx);
+  assert.deepEqual(drawn(restored), [undefined, undefined]);
+});
+
+function settingsPanel(state) {
+  const controls = new Map(), details = new Map(), viewState = {};
+  const node = new Proxy({}, { get: () => () => node });
+  const el = () => node;
+  const { subscriptionSettings } = functionsFrom(new URL("settings-subscriptions.js", import.meta.url),
+    { ...mode, ...subscriptions, ...registry, h_flex: el, v_flex: el, section: el, pathRow: el, caption: el,
+      row: (_t, name, detail) => { details.set(name, detail); return node; },
+      toggle: (_t, id, _label, _on, click) => { controls.set(id, click); return node; },
+      button: (_t, id, _label, click) => { controls.set(id, click); return node; },
+      shared: key => state[key], setShared: (key, value) => { state[key] = value; },
+      home: () => "/demo", appHome: () => "/demo", app: () => null },
+    ["subscriptionSettings"]);
+  const draw = () => { controls.clear(); details.clear(); subscriptionSettings(viewState, {}); };
+  const click = key => { draw(); assert.ok(controls.has(key), key); controls.get(key)({ notify() {}, timer: { after() {} } }); draw(); };
+  return { details, draw, click };
+}
+
+test("linking into a source kept separate keeps it separate", () => {
+  const plain = { ...pi, account: "plain" }, dest = { ...pi, account: "dest", acct: acct(1) };
+  const d = quotaId(dest), s = quotaId(plain);
+  const state = { "agent-usage.limits": { at: now, claude: { at: now, pct: 38, resets, acct: acct(1) }, quotas: [plain, dest] },
+    [QUOTA_LINKS]: { [d]: d } };
+  const { details, click } = settingsPanel(state);
+  click("link-" + s);
+  assert.doesNotMatch(details.get(subscriptions.subscriptionName(d)), /removes/);
+  click("confirm-" + d);
+  assert.deepEqual({ ...state[QUOTA_LINKS] }, { [d]: d, [s]: d });
+  assert.equal(subscriptions.sourceGroups({ claude: { acct: acct(1) } }, [plain, dest], { links: state[QUOTA_LINKS] }).get(s).id, d);
+});
+
+test("Settings and the poll see Codex's own five-hour reading alike", () => {
+  // Codex with only a five-hour window of its own, naming no account: a file of one account stays apart.
+  const omp = { provider: "codex", source: "omp", account: acct(9).slice(0, 12), acct: acct(9), at: now - 100, week: { pct: 28, resets } };
+  const codex = { at: now, shorts: [{ at: now, pct: 30, resets: now + HOUR_MS, windowMs: 300 * 60_000 }] };
+  const state = { "agent-usage.limits": { at: now, codex, quotas: [omp] } };
+  assert.deepEqual(subscriptions.pollReadings(null, codex, now, null, null, [omp], {}, []).map(x => x.id), ["codex", quotaId(omp)]);
+  const { details, draw } = settingsPanel(state);
+  draw();
+  assert.doesNotMatch(details.get(subscriptions.subscriptionName(quotaId(omp))), /Merged automatically/);
+});

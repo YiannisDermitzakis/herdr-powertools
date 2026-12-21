@@ -154,15 +154,16 @@ function save(reading, session, apiMs) {
       const any = WINDOWS.some(([key]) => wins[key]);
       counts = !any || WINDOWS.some(([key]) => key in reading && known(key) && fresh(known(key), reading[key], api));
       for (const [key] of WINDOWS) {
-        if (!wins[key]) continue;
         if (counts) {
+          if (!wins[key]) continue;
           // This account's first fresh reading: the windows start over, with the sessions they knew.
           const { [id]: _, ...stale } = { ...wins[key].stale, ...wins[key].seen };
           wins[key] = Object.keys(stale).length ? { stale: entries(stale) } : null;
         } else if (id && key in reading && !known(key)) {
-          // Not seen yet: its reading stays the other account's until its next reply.
+          // Not seen yet: its reading stays the other account's until its next reply, in a window
+          // the cache has no reading of too (`{ stale }` alone).
           const e = api === null ? [reading[key], now] : [reading[key], now, api];
-          wins[key] = { ...wins[key], stale: entries({ ...wins[key].stale, [id]: e }) };
+          wins[key] = { ...wins[key], stale: entries({ ...wins[key]?.stale, [id]: e }) };
         }
       }
       if (!counts) names = { ...(old.acct !== undefined && { acct: old.acct }), acctFrom: old.acctFrom };

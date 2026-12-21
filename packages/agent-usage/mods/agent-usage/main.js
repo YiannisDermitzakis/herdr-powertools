@@ -58,6 +58,10 @@ import UsageSettings from "./settings.js";
 const currentKey = enabled => collectionKey(enabled, quotaPrefs(shared));
 // Imported views without Codex's: the built-in row's and every Codex file's (codexViewsOf()).
 const withoutCodex = views => Object.fromEntries(Object.entries(views ?? {}).filter(([id]) => id !== "codex" && !id.startsWith("q:codex:")));
+// A hidden source takes no part in the automatic merge (sourceGroups()): saved views that group
+// sources are of the visibility they were made under (the snapshot's `hidden`).
+const codexSig = prefs => JSON.stringify([prefs.codexSources, prefs.hidden]);
+const sameHidden = (snap, prefs) => JSON.stringify(snap?.hidden ?? {}) === JSON.stringify(prefs.hidden);
 const displayName = (id, view) => view?.label ?? AGENTS[id] ?? subscriptionName(id, shared("names.hidden") === true);
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const SNAPSHOT_V = 6;
@@ -689,7 +693,7 @@ export default class Usage extends View {
   // Keep the snapshot's offline views intact. CLI readings live in shared
   // state and can change between collections, including from a sidebar poll.
   buildCodexViews(snap, prefs) {
-    this.codexSig = JSON.stringify(prefs.codexSources);
+    this.codexSig = codexSig(prefs);
     this.codexViews = {};
     if (!prefs.codexSources.length) return;
     // Before the first scan finishes, reconstruct the native windows from
@@ -711,16 +715,23 @@ export default class Usage extends View {
     return importedViews({ rows, codex }, [...files, ...prefs.codexSources], prefs, now, snapshotAt);
   }
 
+  // Also when a visibility changed: the file imports are grouped again from the collection in
+  // memory (a restored snapshot's wait for one: reading() leaves them out meanwhile).
   followCodex(cx) {
     const prefs = quotaPrefs(shared);
-    if (!this.snap || this.codexPending || this.codexSig === JSON.stringify(prefs.codexSources)) return;
+    const stale = this.data && !sameHidden(this.snap, prefs);
+    if (!this.snap || this.codexPending || (this.codexSig === codexSig(prefs) && !stale)) return;
     this.codexPending = true;
     cx.spawn(async task => {
       await task.sleep(0);
       this.codexPending = false;
       // A cancelled preview drops its snapshot while this task sleeps.
       if (!this.snap) return;
-      this.buildCodexViews(this.snap, quotaPrefs(shared));
+      const live = quotaPrefs(shared);
+      if (this.data && !sameHidden(this.snap, live)) {
+        this.snap = { ...this.snap, hidden: live.hidden, imports: importedViews(this.data, this.snap.quotas ?? [], live, this.snap.at) };
+      }
+      this.buildCodexViews(this.snap, live);
       this.version++;
       this.shapes.clear();
       task.notify();
@@ -803,7 +814,7 @@ export default class Usage extends View {
     // `agents`: the agents that were on (usage-agents.js), so the next open shows no other's.
     const snap = {
       v: SNAPSHOT_V, at: now, tz: data.tz, collectDevcontainers: withDevcontainers, agents: on, rules: rulesSig(rules, prices), weeks, claims,
-      quotas, quotasAt: docs[0].doc.quotasAt, imports, online, scanAt: t0, cacheAt: docs[0].doc.cacheAt, accounts, links: prefs.links, claudeInstalled: docs[0].doc.claudeInstalled === true,
+      quotas, quotasAt: docs[0].doc.quotasAt, imports, hidden: prefs.hidden, online, scanAt: t0, cacheAt: docs[0].doc.cacheAt, accounts, links: prefs.links, claudeInstalled: docs[0].doc.claudeInstalled === true,
       // The built-in rows' account digests, for the widget and for Codex's online readings to merge by.
       acct: { claude: data.claude?.acct, codex: acct },
       codex: lx ? { at: lx.at, plan: lx.plan ?? null, primary: lx.primary ?? null, secondary: lx.secondary ?? null } : null,
@@ -1070,8 +1081,9 @@ export default class Usage extends View {
     if (this.memo?.key === key && wallTime < this.memo.expires) return this.memo;
     const s = this.snap;
     const now = s?.at ?? Date.now();
-    const codex = this.codexSig === JSON.stringify(prefs.codexSources) ? this.codexViews : null;
-    const imports = codex && prefs.codexSources.length ? withoutCodex(s?.imports) : s?.imports;
+    const codex = this.codexSig === codexSig(prefs) ? this.codexViews : null;
+    const saved = sameHidden(s, prefs) ? s?.imports : null;
+    const imports = codex && prefs.codexSources.length ? withoutCodex(saved) : saved;
     const weeks = { ...dashboardWeeks(s?.weeks, prefs.online), ...imports, ...codex, ...(prefs.copilotOnline && s?.accounts) };
     for (const id of Object.keys(weeks)) {
       weeks[id] = linkedViewAt(weeks[id], wallTime);

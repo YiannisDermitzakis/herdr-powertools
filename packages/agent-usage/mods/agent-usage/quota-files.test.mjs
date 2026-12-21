@@ -146,6 +146,22 @@ test('an account digest is forwarded when well formed, and a bad one drops only 
   }
 });
 
+test('another known account under the same slugs starts the imported history over', t => {
+  const { put, run } = fixture(t);
+  const a = 'a1'.repeat(32), b = 'b2'.repeat(32);
+  const read = (offset, pct, acct) => {
+    const at = now + offset * minute;
+    put('pi.json', { ...quota, at, acct, week: { ...quota.week, pct } });
+    return run(at, '--limits').quotas[0];
+  };
+  assert.equal(read(0, 80, a).week.pct, 80);
+  assert.equal(read(10, 5, a).week.pct, 80); // the same account: a drop waits to be confirmed
+  const other = read(20, 5, b);
+  assert.deepEqual([other.acct, other.week.pct, other.week.trail, other.week.restarts], [b, 5, [[now + 20 * minute, 5]], []]);
+  // No digest: the trail stays the last known account's.
+  assert.equal(read(30, 3).week.pct, 5);
+});
+
 test('ignores symlinks to files and directories', { skip: process.platform === 'win32' }, t => {
   const { home, dir, run } = fixture(t);
   const other = path.join(home, 'elsewhere');

@@ -1268,23 +1268,48 @@ test('limits', () => {
   });
 });
 
-test('limits.codex names the ChatGPT login by its digest, from the home read', (t) => {
-  const auth = path.join(fx.home, '.codex', 'auth.json');
+test('limits.codex names the host login by its digest, only for a reading made since that login', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-login-'));
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-home-'));
-  t.after(() => { fs.rmSync(auth, { force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); });
+  t.after(() => { for (const d of [home, elsewhere]) fs.rmSync(d, { recursive: true, force: true }); });
   assert.equal('acct' in base.limits.codex, false);
-  fs.writeFileSync(auth, JSON.stringify({ tokens: { account_id: 'made-up-codex-account', id_token: 'made-up-token' } }));
-  // CODEX_HOME is the user's own home's: a --home fixture never reads it.
-  fs.writeFileSync(path.join(elsewhere, 'auth.json'), JSON.stringify({ tokens: { account_id: 'made-up-elsewhere' } }));
-  const d = run(fx.home, ['--no-state', '--no-devcontainers'], 'file', { CODEX_HOME: elsewhere });
-  assert.equal(d.limits.codex.acct, createHash('sha256').update('agent-usage-account:codex:made-up-codex-account').digest('hex'));
-  assert.deepEqual({ ...d.limits.codex, acct: undefined }, { ...base.limits.codex, acct: undefined });
-  const kept = run(fx.home, ['--state', path.join(elsewhere, 'state'), '--no-devcontainers']);
-  assert.equal(kept.limits.codex.acct, d.limits.codex.acct);
+  const auth = path.join(home, '.codex', 'auth.json');
+  put(auth, JSON.stringify({ tokens: { account_id: 'made-up-codex-account', id_token: 'made-up-token' } }));
+  const login = Math.ceil(fs.statSync(auth).ctimeMs);
+  const digest = createHash('sha256').update('agent-usage-account:codex:made-up-codex-account').digest('hex');
+  const later = ['--now', String(login + 60_000)];
+  const rollout = (file, pct, ...at) => put(file, jl(
+    { timestamp: new Date(at[0]).toISOString(), type: 'session_meta', payload: { id: 'L', session_id: 'L', cwd: '/fixtures/l' } },
+    { timestamp: new Date(at[0]).toISOString(), type: 'turn_context', payload: { cwd: '/fixtures/l', model: 'gpt-x' } },
+    ...at.map((ms, i) => tokenCount(new Date(ms).toISOString(), null, null, RL(pct + i)))));
+  const host = path.join(home, '.codex', 'sessions', '2026', '11', '24', 'rollout-L.jsonl');
+  const codex = (extra = [], env = {}) => run(home, ['--no-state', '--no-devcontainers', ...later, ...extra], 'file', env).limits.codex;
+  // The newest reading was made before the login: it may be the account's before.
+  rollout(host, 5, login - 60_000);
+  assert.equal('acct' in codex(), false);
+  // One made since: the login's, through the history step too, and never the raw id.
+  rollout(host, 5, login - 60_000, login + 1);
+  const d = run(home, ['--no-state', '--no-devcontainers', ...later]);
+  assert.equal(d.limits.codex.acct, digest);
+  const kept = run(home, ['--state', path.join(elsewhere, 'state'), '--no-devcontainers', ...later]);
+  assert.equal(kept.limits.codex.acct, digest);
   for (const doc of [d, kept]) assert.doesNotMatch(JSON.stringify(doc), /made-up/);
+  // $CODEX_HOME's login is not the one of the transcripts read (<home>/.codex/sessions).
+  put(path.join(elsewhere, 'auth.json'), JSON.stringify({ tokens: { account_id: 'made-up-elsewhere' } }));
+  const own = spawnSync(process.execPath, [SCRIPT, '--no-state', '--no-devcontainers', '--no-claude', '--no-copilot', '--no-opencode', '--no-agy', '--no-quotas', ...later], {
+    env: envFor(home, { HOME: home, USERPROFILE: home, CODEX_HOME: elsewhere }), encoding: 'utf8' });
+  assert.equal(own.stderr, '');
+  assert.equal(JSON.parse(own.stdout).limits.codex.acct, digest);
+  // A dev container's newer reading is of the container's login: no acct.
+  const cid = 'c'.repeat(64);
+  put(path.join(home, '.fake-docker', 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: false, finished: '2026-11-24T09:30:00Z', user: 'vscode',
+    labels: { 'devcontainer.local_folder': '/fixtures/c' } }]));
+  rollout(path.join(home, '.fake-docker', cid, 'fs', 'home/vscode/.codex/sessions/2026/11/24/rollout-C.jsonl'), 30, login + 2);
+  const boxed = run(home, ['--no-state', ...later]).limits.codex;
+  assert.deepEqual([boxed.at, 'acct' in boxed], [login + 2, false]);
   // An API key login has no account id: no acct.
   fs.writeFileSync(auth, JSON.stringify({ OPENAI_API_KEY: 'made-up-key', tokens: null }));
-  assert.equal('acct' in run(fx.home, ['--no-state', '--no-devcontainers']).limits.codex, false);
+  assert.equal('acct' in codex(), false);
 });
 
 test('recent: what each project spent in the last 60 and 15 minutes, with and without ripgrep', () => {

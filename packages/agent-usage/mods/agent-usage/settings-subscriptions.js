@@ -1,7 +1,7 @@
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, home, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, agentOn } from "./usage-agents.js";
-import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, cliId, isCli, isCodexCli, pollReadings } from "./subscriptions.js";
+import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, cliId, isCli, isCodexCli, pollReadings, pollNative } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import { button, caption, pathRow, row, section, toggle } from "./settings-ui.js";
 
@@ -85,7 +85,9 @@ function linkPage(view, t, source, targets, cache, prefs, name) {
     const detail = hidden ? "Hidden. Linking will turn Show on for the combined subscription."
       : "Show here controls both sources after linking.";
     const replaces = prefs.links[target];
-    const warning = replaces ? " Linking here removes this source’s unavailable link." : "";
+    // A self-link (Keep separate) is no unavailable link: it stays.
+    const stale = replaces && replaces !== target;
+    const warning = stale ? " Linking here removes this source’s unavailable link." : "";
     page.child(row(t, name(target), host + detail + warning,
       button(t, "confirm-" + target, hidden ? "Same account · link and show" : "Same account", cx => {
         // The confirmation may outlive a file scan or a change in permissions.
@@ -103,7 +105,7 @@ function linkPage(view, t, source, targets, cache, prefs, name) {
               files.some(item => quotaId(item) !== id && live.links[quotaId(item)] === id)) return back(cx);
         }
         const links = { ...live.links, [id]: cacheTarget ?? target };
-        if (replaces) delete links[target];
+        if (stale) delete links[target];
         if (hidden) change(HIDDEN_QUOTAS, target, false);
         setShared(QUOTA_LINKS, links);
         back(cx);
@@ -128,7 +130,7 @@ export function subscriptionSettings(view, t, cx) {
   const sources = new Map([...quotas.map(q => [quotaId(q), q]), ...cliRows.map(q => [cliId(q), q])]);
   const targets = id => isCli(id) ? (cacheTarget ? ["copilot"] : []) : linkTargets(sources.get(id), quotas, prefs.links);
   // The groups both views draw: links, then the same account (subscriptions.js).
-  const native = { claude: value("claude"), codex: value("codex") };
+  const native = pollNative(value("claude"), value("codex"), now);
   const groups = sourceGroups(native, quotas, prefs);
   const destination = id => {
     const saved = prefs.links[id];

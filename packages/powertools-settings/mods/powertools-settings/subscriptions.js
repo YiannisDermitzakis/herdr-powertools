@@ -83,7 +83,8 @@ export function linkTargets(q, quotas, links) {
 // and of every source the owner linked into it, so a built-in row with no account of its own
 // (Codex without session files) is still known through a linked source that names one. Else the
 // sources of a provider sharing an account form a group under the smallest id. A hidden source
-// takes no part in the automatic merge. Different accounts never merge by themselves.
+// takes no part in the automatic merge, as a source or as a destination. Different accounts never
+// merge by themselves. A member of a group that itself joined another goes with it.
 const OWN_ROWS = ["claude", "codex"];
 const hasAcct = q => typeof q?.acct === "string" && q.acct !== "";
 const hasReading = r => r?.week?.pct != null || r?.fiveHour?.pct != null || r?.pct != null;
@@ -117,9 +118,9 @@ export function sourceGroups(native, quotas, prefs = {}) {
   const first = ids => [...ids].sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0); })[0];
   for (const q of rest) {
     const key = quotaId(q);
-    const holder = hasAcct(q) && known.get(q.provider + ":" + q.acct);
+    const holder = hasAcct(q) ? (known.get(q.provider + ":" + q.acct) ?? []).filter(id => hidden[id] !== true) : [];
     if (!hasAcct(q) || hidden[key] === true) groups.set(key, { id: key, how: null });
-    else if (holder) {
+    else if (holder.length) {
       const id = first(holder);
       groups.set(key, { id, how: id === key ? null : "auto" });
     }
@@ -133,10 +134,14 @@ export function sourceGroups(native, quotas, prefs = {}) {
     const head = heads.get(account);
     groups.set(key, { id: head, how: head === key ? null : "auto" });
   }
-  // A link to a source that joined another group goes with it.
+  // A member of a source that joined another group goes with it, to the group that holds it last.
   for (const [key, g] of groups) {
-    const target = g.how === "link" && groups.get(g.id);
-    if (target && target.id !== g.id) groups.set(key, { ...g, id: target.id });
+    let id = g.id;
+    for (const seen = new Set([key]); groups.get(id) && groups.get(id).id !== id && !seen.has(id);) {
+      seen.add(id);
+      id = groups.get(id).id;
+    }
+    if (id !== g.id) groups.set(key, { ...g, id });
   }
   return groups;
 }
@@ -183,9 +188,9 @@ export function copilotReadings(cache, online, prefs, now) {
   if (prefs?.copilotOnline) for (const q of online ?? []) {
     const id = cliId(q);
     if (target && prefs.links?.[id] === target) linked.push(q);
-    else if (!prefs.hidden?.[id]) out.push({ ...q, id, name: subscriptionName(id, prefs.masked), source: "CLI" });
+    else if (prefs.showHidden || !prefs.hidden?.[id]) out.push({ ...q, id, name: subscriptionName(id, prefs.masked), source: "CLI" });
   }
-  if (prefs?.hidden?.copilot) return out;
+  if (!prefs?.showHidden && prefs?.hidden?.copilot) return out;
   if (!linked.length) {
     if (cache) out.unshift({ ...cache, id: "copilot", name: "Copilot" });
     return out;
@@ -297,7 +302,7 @@ export function subscriptionReadings(native, quotas = [], prefs = {}, now = Date
     const r = native[id];
     if (!r) continue;
     if (id !== "agy") groups.set(id, [r]);
-    else if (prefs.online && !hidden.agy) {
+    else if (prefs.online && (prefs.showHidden || !hidden.agy)) {
       for (const [key, reading] of visibleAgy(r)) groups.set(`agy:${key}`, [reading]);
     }
   }
@@ -367,20 +372,26 @@ export function subscriptionReadings(native, quotas = [], prefs = {}, now = Date
   return out;
 }
 
+const codexShorts = codex => codex?.shorts ?? (codex?.short ? [codex.short] : []);
+
+// The built-in readings keyed by id, as both views group them (sourceGroups()).
+export function pollNative(claude, codex, now, copilot, agy) {
+  const weekly = (r) => r && { at: r.at, shortAt: r.shortAt, week: r.resets ? r : null, fiveHour: r.fiveHour, acct: r.acct };
+  const five = codexFiveHour(codexShorts(codex), now);
+  return {
+    claude: weekly(claude), copilot, agy,
+    codex: codex && { at: codex.week?.at ?? codex.at, week: codex.week, fiveHour: five, shortAt: five?.at ?? codex.at, acct: codex.acct },
+  };
+}
+
 // Readings shared by the widget and the settings panel. Keep forecasts and
 // chart calculations out of the settings package.
 export function pollReadings(claude, codex, now, copilot, agy, quotas, prefs, online) {
   const fiveHours = 300 * 60_000;
-  const weekly = (r) => r && { at: r.at, shortAt: r.shortAt, week: r.resets ? r : null, fiveHour: r.fiveHour, acct: r.acct };
-  const shorts = codex?.shorts ?? (codex?.short ? [codex.short] : []);
-  const five = codexFiveHour(shorts, now);
-  const native = {
-    claude: weekly(claude), copilot, agy,
-    codex: codex && { at: codex.week?.at ?? codex.at, week: codex.week, fiveHour: five, shortAt: five?.at ?? codex.at, acct: codex.acct },
-  };
+  const native = pollNative(claude, codex, now, copilot, agy);
   const rows = subscriptionReadings(native, [...quotas, ...(prefs?.codexSources ?? [])], prefs, now);
   const x = rows.find(row => row.id === "codex");
-  if (x) x.shorts = shorts.filter(s => s.windowMs !== fiveHours);
+  if (x) x.shorts = codexShorts(codex).filter(s => s.windowMs !== fiveHours);
   if (online.length && prefs?.copilotOnline) {
     const index = rows.findIndex(row => row.id === "copilot");
     const accounts = copilotReadings(copilot, online, prefs, now).map(q => ({ ...q, monthly: true }));
