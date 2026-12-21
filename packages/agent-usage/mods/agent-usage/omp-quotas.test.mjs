@@ -1,0 +1,242 @@
+// omp as a quota-file producer (--omp-quotas): a stand-in for `omp usage`, made-up accounts.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const collector = fileURLToPath(new URL('./collect.mjs', import.meta.url));
+const now = Date.parse('2026-11-24T10:00:00Z');
+const minute = 60_000, hour = 60 * minute, day = 24 * hour;
+const WEEK_MS = 7 * day, FIVE_MS = 5 * hour;
+const digest = (provider, id) => createHash('sha256').update(`agent-usage-account:${provider}:${id}`).digest('hex');
+const RAW = /made-up-|example\.invalid/;
+const claude1 = digest('claude', 'made-up-claude-1'), claude2 = digest('claude', 'made-up-claude-2');
+const codex1 = digest('codex', 'made-up-codex-1');
+
+const limit = (durationMs, resetsAt, usedFraction, extra = {}) => ({
+  scope: {}, window: { durationMs, resetsAt }, amount: { usedFraction, unit: 'percent' }, ...extra,
+});
+const live = {
+  reports: [
+    { provider: 'anthropic', fetchedAt: now - minute, metadata: { accountId: 'made-up-claude-1', email: 'someone@example.invalid' }, limits: [
+      limit(WEEK_MS, now + 3 * day, 0.42),
+      limit(FIVE_MS, now + 2 * hour, 0.1),
+      limit(WEEK_MS, now + 3 * day, 0.99, { scope: { tier: 'made-up-tier' } }), // one model's
+      limit(day, now + day, 0.5), // no window of ours
+    ] },
+    { provider: 'openai-codex', fetchedAt: now - 2 * minute, metadata: { accountId: 'made-up-codex-1' }, limits: [
+      limit(WEEK_MS, now + 4 * day, 0.2),
+    ] },
+    { provider: 'made-up-provider', fetchedAt: now, metadata: { accountId: 'made-up-other' }, limits: [limit(WEEK_MS, now + day, 0.3)] },
+  ],
+};
+const entry = (provider, accountId, limitId, windowLabel, recordedAt, usedFraction, resetsAt) =>
+  ({ recordedAt, provider, accountKey: 'made-up-key', email: 'someone@example.invalid', accountId, limitId, label: 'x', windowLabel, usedFraction, status: 'ok', resetsAt });
+const history = {
+  generatedAt: now,
+  entries: [
+    entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now - 2 * hour, 0.3, now + 2 * day),
+    entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now - hour, 0.35, now + 2 * day), // newest wins
+    entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now - 3 * hour, 0.9, now + 2 * day),
+    entry('anthropic', 'made-up-claude-2', 'anthropic:7d:made-up-tier', '7 Day', now - hour, 0.8, now + 2 * day),
+    entry('anthropic', 'made-up-claude-2', 'anthropic:5h', '5 Hour', now - hour, 0.05, now + 3 * hour),
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:primary', '7 days', now - hour, 0.25, now + 4 * day),
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:secondary', '5 hours', now - hour, 0.5, now + 2 * hour),
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:primary', 'Monthly', now - minute, 0.7, now + 4 * day),
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:made-up', '7 days', now - minute, 0.7, now + 4 * day),
+  ],
+};
+
+function fixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-omp-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.local', 'state', 'herdr-usage', 'quotas');
+  const state = path.join(home, 'history');
+  const cli = path.join(home, 'fake omp.mjs'), log = path.join(home, 'calls');
+  fs.writeFileSync(cli, `
+    import { appendFileSync } from 'node:fs';
+    const { live, history, log } = JSON.parse(process.env.FAKE_OMP);
+    const args = process.argv.slice(2);
+    appendFileSync(log, JSON.stringify(args) + '\\n');
+    const doc = args.includes('--history') ? history : live;
+    if (doc === 'fail') process.exit(1);
+    process.stdout.write(JSON.stringify(doc));
+  `);
+  // → { doc, calls }: the printed document and the omp commands this run started.
+  function run(at, args, fake = {}, { mock = true } = {}) {
+    fs.writeFileSync(log, '');
+    const env = { ...process.env, FAKE_OMP: JSON.stringify({ live, history, log, ...fake }) };
+    if (mock) env.HERDR_USAGE_OMP = JSON.stringify([process.execPath, cli]);
+    else delete env.HERDR_USAGE_OMP;
+    const r = spawnSync(process.execPath, [collector, '--home', home, '--now', String(at), '--state', state,
+      '--no-devcontainers', '--no-rg', ...args], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.doesNotMatch(r.stdout, RAW);
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return { doc: JSON.parse(r.stdout), calls };
+  }
+  const files = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => !n.startsWith('.')).sort() : []);
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+  // Nothing written anywhere under the home holds a raw account id or email.
+  function private_() {
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(d, e.name)) : e.name === 'fake omp.mjs' || e.name === 'calls' ? [] : [path.join(d, e.name)]);
+    for (const f of walk(home)) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), RAW, f);
+  }
+  return { home, dir, state, run, files, read, private_ };
+}
+
+const LIVE = ['usage', '--json'];
+const HISTORY = ['usage', '--history', '--json', '--days', '8'];
+const omp = (provider, acct) => `omp-${provider}-${acct.slice(0, 12)}.json`;
+
+test('live readings: one file per account, model tiers and unknown windows left out', t => {
+  const { dir, run, files, read, private_ } = fixture(t);
+  const { doc, calls } = run(now, ['--limits', '--omp-quotas', '--omp-quota-network']);
+  assert.deepEqual(calls, [LIVE, HISTORY]); // the recorded snapshots, for the trail
+  assert.deepEqual(files(), [omp('claude', claude1), omp('codex', codex1)].sort());
+  const claude = { v: 1, source: 'omp', provider: 'claude', account: claude1.slice(0, 12), acct: claude1, at: now - minute,
+    week: { pct: 42, resets: now + 3 * day }, fiveHour: { pct: 10, resets: now + 2 * hour } };
+  const codex = { v: 1, source: 'omp', provider: 'codex', account: codex1.slice(0, 12), acct: codex1, at: now - 2 * minute,
+    week: { pct: 20, resets: now + 4 * day, trail: [[now - hour, 25]] } };
+  assert.deepEqual(read(omp('claude', claude1)), claude);
+  assert.deepEqual(read(omp('codex', codex1)), codex);
+  // The same run reads them: `acct` reaches the printed quotas.
+  const byAcct = Object.fromEntries(doc.quotas.map((q) => [q.acct, q]));
+  assert.deepEqual(Object.keys(byAcct).sort(), [claude1, codex1].sort());
+  assert.equal(byAcct[claude1].week.pct, 42);
+  assert.equal(byAcct[codex1].source, 'omp');
+  assert.equal(claude1, createHash('sha256').update('agent-usage-account:claude:made-up-claude-1').digest('hex'));
+  if (process.platform !== 'win32') {
+    for (const name of files()) assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600);
+  }
+  private_();
+});
+
+test('recorded readings: the newest of each window, Codex windows by label, unknown ones left out', t => {
+  const { run, files, read, private_ } = fixture(t);
+  const { doc, calls } = run(now, ['--omp-quotas']); // a full collection, offline
+  assert.deepEqual(calls, [HISTORY]);
+  assert.deepEqual(files(), [omp('claude', claude2), omp('codex', codex1)].sort());
+  assert.deepEqual(read(omp('claude', claude2)), { v: 1, source: 'omp', provider: 'claude', account: claude2.slice(0, 12), acct: claude2,
+    at: now - hour, week: { pct: 35, resets: now + 2 * day, trail: [[now - 3 * hour, 90], [now - 2 * hour, 30], [now - hour, 35]] },
+    fiveHour: { pct: 5, resets: now + 3 * hour } });
+  assert.deepEqual(read(omp('codex', codex1)), { v: 1, source: 'omp', provider: 'codex', account: codex1.slice(0, 12), acct: codex1,
+    at: now - hour, week: { pct: 25, resets: now + 4 * day, trail: [[now - hour, 25]] }, fiveHour: { pct: 50, resets: now + 2 * hour } });
+  assert.deepEqual(doc.quotas.map((q) => q.acct).sort(), [claude2, codex1].sort());
+  // Kept through the history step too.
+  assert.ok(doc.quotas.every((q) => q.week.trail));
+  private_();
+});
+
+test('a failed live read falls back to the recorded readings in the same run', t => {
+  const { run, files } = fixture(t);
+  const { calls } = run(now, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: 'fail' });
+  assert.deepEqual(calls, [LIVE, HISTORY]);
+  assert.deepEqual(files(), [omp('claude', claude2), omp('codex', codex1)].sort());
+  // Output that is no report list is a failure too.
+  const again = run(now + 10 * minute, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: { error: 'x' } });
+  assert.deepEqual(again.calls, [LIVE, HISTORY]);
+});
+
+test('omp runs at most every 5 minutes per mode, and only when asked, locally and with a command', t => {
+  const { dir, run } = fixture(t);
+  assert.deepEqual(run(now, ['--limits']).calls, []);
+  assert.deepEqual(run(now, ['--limits', '--omp-quotas']).calls, [HISTORY]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { at: now, mode: 'history' });
+  assert.deepEqual(run(now + 4 * minute, ['--limits', '--omp-quotas']).calls, []);
+  assert.deepEqual(run(now + 4 * minute, ['--omp-quotas']).calls, []);
+  assert.deepEqual(run(now + 5 * minute, ['--limits', '--omp-quotas']).calls, [HISTORY]);
+  // Another mode is another question.
+  assert.deepEqual(run(now + 6 * minute, ['--limits', '--omp-quotas', '--omp-quota-network']).calls, [LIVE, HISTORY]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { at: now + 6 * minute, mode: 'network' });
+  for (const flags of [['--no-quotas'], ['--agy-limits'], ['--limits', '--no-quotas']]) {
+    assert.deepEqual(run(now + day, ['--omp-quotas', ...flags]).calls, [], flags.join(' '));
+  }
+  // A --home fixture never runs the real omp.
+  fs.rmSync(path.join(dir, '.omp-checked'));
+  assert.deepEqual(run(now + day, ['--limits', '--omp-quotas'], {}, { mock: false }).calls, []);
+  assert.equal(fs.existsSync(path.join(dir, '.omp-checked')), false);
+});
+
+test('a signed-out account\'s file goes after a run that read omp, never after a failed one', t => {
+  const { dir, run, files } = fixture(t);
+  fs.mkdirSync(dir, { recursive: true });
+  const gone = digest('claude', 'made-up-signed-out');
+  const old = { v: 1, source: 'omp', provider: 'claude', account: gone.slice(0, 12), acct: gone, at: now - hour, week: { pct: 7, resets: now + day } };
+  fs.writeFileSync(path.join(dir, omp('claude', gone)), JSON.stringify(old));
+  fs.writeFileSync(path.join(dir, 'pi-claude.json'), JSON.stringify({ ...old, source: 'pi', account: undefined }));
+  const failed = run(now, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: 'fail', history: 'fail' });
+  assert.deepEqual(failed.calls, [LIVE, HISTORY]);
+  assert.deepEqual(files(), [omp('claude', gone), 'pi-claude.json']);
+  assert.ok(failed.doc.quotas.some((q) => q.acct === gone));
+  run(now + 6 * minute, ['--limits', '--omp-quotas']);
+  assert.deepEqual(files(), [omp('claude', claude2), omp('codex', codex1), 'pi-claude.json'].sort());
+  // An account omp still names, with nothing readable this time, keeps its file.
+  const stale = { entries: [entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now, 0.4, now - minute)] };
+  run(now + 12 * minute, ['--limits', '--omp-quotas'], { history: stale });
+  assert.deepEqual(files(), [omp('claude', claude2), 'pi-claude.json']);
+});
+
+test('a week\'s trail is omp\'s record of that account\'s current window only, and it is kept', t => {
+  const { run, read } = fixture(t);
+  const resets = now + 2 * day, before = resets - 7 * day; // this window began 5 days ago
+  const record = { entries: [
+    entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', now - 6 * day, 0.95, before), // the window before
+    entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', now - 4 * day, 0.05, resets + 60_000), // reset jitter
+    entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', now - 2 * day, 0.12, resets),
+    entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', now - day, 0.2, resets),
+    entry('anthropic', 'made-up-claude-1', 'anthropic:5h', '5 Hour', now - day, 0.6, now - day + 2 * hour),
+    entry('anthropic', 'made-up-claude-1', 'anthropic:7d:made-up-tier', '7 Day', now - day, 0.7, resets),
+    entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now - 3 * day, 0.5, resets), // another account
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:primary', '7 days', now - 3 * day, 0.4, resets),
+  ] };
+  const window = [[now - 4 * day, 5], [now - 2 * day, 12], [now - day, 20]];
+  // Recorded mode: the newest snapshot is the reading, the rest of its window the trail.
+  run(now, ['--limits', '--omp-quotas'], { history: record });
+  assert.deepEqual(read(omp('claude', claude1)).week, { pct: 20, resets, trail: window });
+  // Live mode: the live reading, with the recorded trail up to it.
+  const fresh = { reports: [{ provider: 'anthropic', fetchedAt: now + 10 * minute, metadata: { accountId: 'made-up-claude-1' },
+    limits: [limit(WEEK_MS, resets, 0.22)] }] };
+  const { doc } = run(now + 10 * minute, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: fresh, history: record });
+  assert.deepEqual(read(omp('claude', claude1)).week, { pct: 22, resets, trail: window });
+  // The printed week is the source's history: its trail, by the trail rules, kept across runs.
+  const week = doc.quotas.find((q) => q.acct === claude1).week;
+  assert.deepEqual(week.trail, [...window, [now + 10 * minute, 22]]);
+  assert.deepEqual(Object.keys(week).sort(), ['pct', 'resets', 'restarts', 'samples', 'trail']);
+  // A failed recorded read in live mode leaves the trail out, not the reading; the history keeps it.
+  const later = { reports: [{ ...fresh.reports[0], fetchedAt: now + 20 * minute, limits: [limit(WEEK_MS, resets, 0.25)] }] };
+  const failed = run(now + 20 * minute, ['--limits', '--omp-quotas'], { live: later, history: 'fail' });
+  assert.deepEqual(failed.calls, [HISTORY]); // recorded mode, which failed: nothing changed
+  const again = run(now + 21 * minute, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: later, history: 'fail' });
+  assert.deepEqual(again.calls, [LIVE, HISTORY]);
+  assert.deepEqual(read(omp('claude', claude1)).week, { pct: 25, resets });
+  assert.deepEqual(again.doc.quotas.find((q) => q.acct === claude1).week.trail, [...window, [now + 20 * minute, 25]]);
+});
+
+test('values a quota file would refuse are left out, never the rest of the reading', t => {
+  const { run, files, read } = fixture(t);
+  const bad = { reports: [
+    { provider: 'anthropic', fetchedAt: now - minute, metadata: { accountId: 'made-up-claude-1' }, limits: [
+      limit(WEEK_MS, now + 3 * day, 1.5), // over 100%
+      limit(FIVE_MS, now + 2 * hour, 0.1),
+    ] },
+    { provider: 'anthropic', fetchedAt: now - minute, metadata: { accountId: 'made-up-claude-2' }, limits: [
+      limit(WEEK_MS, now + 8 * day, 0.1), // resets beyond the window
+      limit(FIVE_MS, now - minute - 1, 0.1), // already reset
+      { ...limit(FIVE_MS, now + hour, 0.1), amount: { usedFraction: 1, unit: 'unknown' } },
+    ] },
+    { provider: 'openai-codex', fetchedAt: now + minute, metadata: { accountId: 'made-up-codex-1' }, limits: [limit(WEEK_MS, now + day, 0.1)] }, // from the future
+    { provider: 'openai-codex', fetchedAt: String(now), metadata: { accountId: 'made-up-codex-2' }, limits: [limit(WEEK_MS, now + day, 0.1)] },
+    { provider: 'openai-codex', fetchedAt: now, metadata: { accountId: 'made-up-codex-3' }, limits: [limit(WEEK_MS, now + day, -0.1)] },
+  ] };
+  run(now, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: bad });
+  assert.deepEqual(files(), [omp('claude', claude1)]);
+  assert.deepEqual(read(omp('claude', claude1)).week, undefined);
+  assert.deepEqual(read(omp('claude', claude1)).fiveHour, { pct: 10, resets: now + 2 * hour });
+});

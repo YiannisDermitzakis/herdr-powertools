@@ -20,6 +20,8 @@
 //   --copilot-quota-network  allow Copilot CLI to refresh its quota online
 //   --agy-quota-network  allow `agy usage --json` to refresh quotas (may contact its backend)
 //   --agy-limits    only Agy's limits and limits.json: the sidebar's 5-minute poll
+//   --omp-quotas    write omp's recorded limits as quota files first (ompQuotas, at most every 5 minutes)
+//   --omp-quota-network  with --omp-quotas, ask omp for live limits (may contact the providers)
 //
 // Environment:
 //   COPILOT_HOME        where Copilot CLI keeps its files (default <home>/.copilot), when --home
@@ -37,6 +39,7 @@
 //                       script by its name. Unset or empty: `docker`, from PATH.
 //   HERDR_USAGE_AGY     the command run in place of `agy`, as a JSON array of strings (for tests).
 //   HERDR_USAGE_COPILOT the same for Copilot CLI's optional quota request.
+//   HERDR_USAGE_OMP     the same for omp's limits (--omp-quotas).
 //
 // Node >= 18, no dependencies. Prints one JSON document on stdout; errors go to
 // stderr with exit code 1. Missing sources are empty parts, never errors.
@@ -199,7 +202,7 @@ const AGENTS = [...Object.keys(NEEDLES), 'opencode', 'agy'];
 function parseArgs(argv) {
   const o = { home: null, state: undefined, rg: true, now: null, pretty: false, help: false, limits: false,
     quotas: true, agyLimits: false, agyQuotaNetwork: false, codexQuotaNetwork: false, copilotQuotaNetwork: false,
-    devcontainers: true, dockerTimeout: 3000, off: [] };
+    ompQuotas: false, ompQuotaNetwork: false, devcontainers: true, dockerTimeout: 3000, off: [] };
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
     let inline = null;
@@ -221,6 +224,8 @@ function parseArgs(argv) {
     else if (a === '--agy-quota-network' && inline === null) o.agyQuotaNetwork = true;
     else if (a === '--codex-quota-network' && inline === null) o.codexQuotaNetwork = true;
     else if (a === '--copilot-quota-network' && inline === null) o.copilotQuotaNetwork = true;
+    else if (a === '--omp-quotas' && inline === null) o.ompQuotas = true;
+    else if (a === '--omp-quota-network' && inline === null) o.ompQuotaNetwork = true;
     else if (/^--no-/.test(a) && AGENTS.includes(a.slice(5))) { if (!o.off.includes(a.slice(5))) o.off.push(a.slice(5)); }
     else if (a === '--docker-timeout') { o.dockerTimeout = Number(val()); if (!Number.isFinite(o.dockerTimeout) || o.dockerTimeout <= 0) throw new Error('--docker-timeout needs a number of ms'); }
     else if (a === '--pretty') o.pretty = true;
@@ -914,6 +919,191 @@ async function refreshCodexQuota(home, customHome, fixedTime) {
     const cmd = quotaCommand('codex', home, customHome);
     return cmd && await codexRequest(cmd, fixedTime);
   } catch { return null; }
+}
+
+// ---------------------------------------------------------------- omp (oh-my-pi)
+
+// omp keeps its own limits per provider and account: its readings become quota files,
+// quotas/omp-<provider>-<acct12>.json, which readQuotas() then reads like any other. Live
+// (`omp usage --json`, which may ask the providers) only with --omp-quota-network, else the
+// hourly snapshots omp has recorded (`--history`), which never leave the machine. A failed live
+// read falls back to them in the same run.
+const OMP_MS = 15_000;
+const OMP_BYTES = 1 << 20;
+const OMP_EVERY = 5 * 60_000; // both views poll more often: omp runs at most this often per mode
+const OMP_PROVIDERS = { anthropic: 'claude', 'openai-codex': 'codex' };
+const OMP_FILE = /^omp-(claude|codex)-[0-9a-f]{12}\.json$/;
+const WINDOW_MS = { week: 168 * 3600_000, fiveHour: 5 * 3600_000 };
+
+function ompRun(cmd, args) {
+  return new Promise(resolve => {
+    let child;
+    try { child = spawnQuota(cmd, args); } catch { return resolve(null); }
+    if (!child) return resolve(null);
+    const chunks = [];
+    let bytes = 0;
+    const stop = watchQuota(child, OMP_MS, ok => {
+      if (!ok) return resolve(null);
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); }
+    });
+    child.stdout.on('data', b => {
+      bytes += b.length;
+      if (bytes > OMP_BYTES) stop();
+      else chunks.push(b);
+    });
+  });
+}
+
+// One account's reading, by `${provider}:${acct}`, checked as quotaObservation() checks a file: a
+// window that would fail it is left out, not the reading.
+function ompPut(out, provider, id, at, name, fraction, resets, now) {
+  if (!Number.isSafeInteger(at) || at < 1e12 || at > now) return;
+  const pct = Number.isFinite(fraction) ? Math.round(fraction * 10000) / 100 : NaN;
+  if (!(pct >= 0 && pct <= 100) || !Number.isSafeInteger(resets) || resets <= at || resets > at + WINDOW_MS[name] + 5 * 60_000) return;
+  const acct = accountDigest(provider, id);
+  const r = out.get(`${provider}:${acct}`) ?? { provider, acct, windows: {} };
+  r.windows[name] = { pct, resets, at };
+  out.set(`${provider}:${acct}`, r);
+}
+
+// What a run read: the readings, the accounts it names (`seen`) and the providers with a report
+// of no account (`unsure`), whose files a run must not take for signed out.
+const ompRead = () => ({ readings: new Map(), seen: new Set(), unsure: new Set() });
+
+// `omp usage --json`: reports[] of { provider, fetchedAt, metadata.accountId, limits[] }. A limit
+// with a tier is one model's, not the account's; a window is known by its length alone.
+function ompLive(doc, now) {
+  if (!Array.isArray(doc?.reports)) return null;
+  const got = ompRead();
+  for (const r of doc.reports) {
+    const provider = OMP_PROVIDERS[r?.provider], id = r?.metadata?.accountId;
+    if (!provider) continue;
+    if (typeof id !== 'string' || !id) { got.unsure.add(provider); continue; }
+    got.seen.add(`${provider}:${accountDigest(provider, id)}`);
+    for (const l of Array.isArray(r.limits) ? r.limits : []) {
+      if (l?.scope?.tier || l?.amount?.unit !== 'percent') continue;
+      const name = l.window?.durationMs === WINDOW_MS.week ? 'week' : l.window?.durationMs === WINDOW_MS.fiveHour ? 'fiveHour' : null;
+      if (name) ompPut(got.readings, provider, id, r.fetchedAt, name, l.amount.usedFraction, l.window.resetsAt, now);
+    }
+  }
+  return got;
+}
+
+// `omp usage --history --json`: entries[] of hourly snapshots. The newest of each account's
+// window wins. Claude's windows are named by their limit id; Codex's slots by their label. Any
+// other id or label is no window of ours: never guess one.
+function ompWindow(provider, e) {
+  const label = typeof e.windowLabel === 'string' ? e.windowLabel.trim() : '';
+  return provider === 'claude'
+    ? (e.limitId === 'anthropic:7d' ? 'week' : e.limitId === 'anthropic:5h' ? 'fiveHour' : null)
+    : e.limitId === 'openai-codex:primary' || e.limitId === 'openai-codex:secondary'
+      ? (/^7 days?$/i.test(label) ? 'week' : /^5 hours?$/i.test(label) ? 'fiveHour' : null) : null;
+}
+
+function ompHistory(doc, now) {
+  if (!Array.isArray(doc?.entries)) return null;
+  const got = ompRead(), newest = new Map();
+  for (const e of doc.entries) {
+    const provider = OMP_PROVIDERS[e?.provider], id = e?.accountId;
+    if (!provider) continue;
+    if (typeof id !== 'string' || !id) { got.unsure.add(provider); continue; }
+    got.seen.add(`${provider}:${accountDigest(provider, id)}`);
+    const name = ompWindow(provider, e);
+    if (!name || !Number.isSafeInteger(e.recordedAt) || e.recordedAt > now) continue;
+    // The newest snapshot of the window is its reading, checked only then: an older one is of a
+    // moment since gone, never a stand-in.
+    const k = JSON.stringify([provider, id, name]);
+    if (!(newest.get(k)?.recordedAt >= e.recordedAt)) newest.set(k, { ...e, provider, name });
+  }
+  for (const e of newest.values()) ompPut(got.readings, e.provider, e.accountId, e.recordedAt, e.name, e.usedFraction, e.resetsAt, now);
+  return got;
+}
+
+// Each account's recorded weekly snapshots, by `${provider}:${acct}`: [ms, pct, resets], the
+// trail a first reading alone can't tell (22% may be a week's use, not an hour's).
+function ompTrails(doc, now) {
+  const out = new Map();
+  for (const e of Array.isArray(doc?.entries) ? doc.entries : []) {
+    const provider = OMP_PROVIDERS[e?.provider], id = e?.accountId;
+    if (!provider || typeof id !== 'string' || !id || ompWindow(provider, e) !== 'week') continue;
+    const pct = Number.isFinite(e.usedFraction) ? Math.round(e.usedFraction * 10000) / 100 : NaN;
+    if (!Number.isSafeInteger(e.recordedAt) || e.recordedAt > now || !(pct >= 0 && pct <= 100) || !Number.isSafeInteger(e.resetsAt)) continue;
+    const k = `${provider}:${accountDigest(provider, id)}`;
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push([e.recordedAt, pct, e.resetsAt]);
+  }
+  return out;
+}
+
+const TRAIL_MOST = 200; // a quota file's week.trail: hourly snapshots of a week fit
+
+// The points of this window only (the reset jitters, as Codex's does), within what
+// quotaObservation() accepts: sorted, one a time, the newest TRAIL_MOST.
+function windowTrail(points, week, at) {
+  const from = week.resets - WINDOW_MS.week - 5 * 60_000;
+  const by = new Map();
+  for (const [ms, pct, resets] of points) {
+    if (Math.abs(resets - week.resets) <= CODEX_JITTER_MS && ms >= from && ms <= at) by.set(ms, pct);
+  }
+  return [...by].sort((a, b) => a[0] - b[0]).slice(-TRAIL_MOST);
+}
+
+// One file per account: dated by its newest window, and a window then no longer live (a five-hour
+// one recorded hours before the week) left out, as quotaObservation() would refuse the file.
+function ompFile(r, trail) {
+  const at = Math.max(...Object.values(r.windows).map(w => w.at));
+  const file = { v: 1, source: 'omp', provider: r.provider, account: r.acct.slice(0, 12), acct: r.acct, at };
+  for (const name of ['week', 'fiveHour']) {
+    const w = r.windows[name];
+    if (w && w.resets > at) file[name] = { pct: w.pct, resets: w.resets };
+  }
+  if (file.week && trail) {
+    const points = windowTrail(trail, file.week, at);
+    if (points.length) file.week.trail = points;
+  }
+  return file.week || file.fiveHour ? file : null;
+}
+
+// Throttled by quotas/.omp-checked ({ at, mode }), written before omp starts so collectors that
+// overlap don't both run it; a dotfile, which readQuotas() skips. After a run that read omp, the
+// files of accounts it no longer reports (signed out) go; a failed run deletes nothing.
+async function ompQuotas(dir, home, customHome, network, now) {
+  const cmd = quotaCommand('omp', home, customHome);
+  if (!cmd) return;
+  const marker = path.join(dir, '.omp-checked');
+  const mode = network ? 'network' : 'history';
+  const last = readJson(marker);
+  if (last?.mode === mode && Number.isFinite(last.at) && last.at <= now && now - last.at < OMP_EVERY) return;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeAtomic(marker, { at: now, mode });
+  // Live readings take their trail from the recorded ones too: one more bounded read, whose
+  // failure only leaves the trail out.
+  let recorded;
+  const history = async () => (recorded ??= { doc: await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']) }).doc;
+  let got = network ? ompLive(await ompRun(cmd, ['usage', '--json']), now) : null;
+  got ??= ompHistory(await history(), now);
+  if (!got) return;
+  const trails = ompTrails(await history(), now);
+  const keep = new Set();
+  for (const [k, r] of got.readings) {
+    const file = ompFile(r, trails.get(k));
+    if (!file) continue;
+    const name = `omp-${r.provider}-${file.account}.json`;
+    keep.add(name);
+    const p = path.join(dir, name);
+    let text = null;
+    try { text = fs.readFileSync(p, 'utf8'); } catch {}
+    if (text !== JSON.stringify(file)) writeAtomic(p, file);
+  }
+  // An account omp still names, with no reading this time, keeps its last file.
+  for (const k of got.seen) {
+    const [provider, acct] = k.split(':');
+    keep.add(`omp-${provider}-${acct.slice(0, 12)}.json`);
+  }
+  for (const name of fs.readdirSync(dir)) {
+    const m = OMP_FILE.exec(name);
+    if (m && !keep.has(name) && !got.unsure.has(m[1])) try { fs.rmSync(path.join(dir, name), { force: true }); } catch {}
+  }
 }
 
 // ---------------------------------------------------------------- Agy (Antigravity CLI)
@@ -3154,6 +3344,7 @@ function claudeWeek(l, limits) {
 const QUOTA_FILES = 32;
 const QUOTA_BYTES = 8192;
 const quotaKey = q => [q.source, q.provider, q.account ?? ''].join(':');
+const QUOTA_TRAIL = Symbol('quotaTrail'); // a file's week.trail, for its history only
 
 function quotaObservation(q, now) {
   const slug = s => typeof s === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(s);
@@ -3171,6 +3362,15 @@ function quotaObservation(q, now) {
     if (!Number.isFinite(w?.pct) || w.pct < 0 || w.pct > 100 ||
         !Number.isSafeInteger(w.resets) || w.resets <= q.at || w.resets > q.at + (hours * 60 + 5) * 60000) return;
     reading[name] = { pct: w.pct, resets: w.resets };
+  }
+  // The producer's own record of the week so far: [ms, pct], sorted, none after the reading nor
+  // before the window. Not printed as given: its points join the source's history as samples
+  // (sampledTrail), so the printed trail is the merged one. A bad trail is dropped, the reading kept.
+  const trail = reading.week && q.week.trail;
+  if (Array.isArray(trail) && trail.length <= TRAIL_MOST && trail.every((p, i) => Array.isArray(p) && p.length === 2 &&
+    Number.isSafeInteger(p[0]) && p[0] <= q.at && p[0] >= q.week.resets - WINDOW_MS.week - 5 * 60_000 &&
+    Number.isFinite(p[1]) && p[1] >= 0 && p[1] <= 100 && (i === 0 || trail[i - 1][0] <= p[0]))) {
+    if (trail.length) Object.defineProperty(reading, QUOTA_TRAIL, { value: trail.map((p) => [p[0], p[1]]) });
   }
   if (reading.week || reading.fiveHour) return reading;
 }
@@ -3212,8 +3412,8 @@ function readQuotas(dir, now) {
 // Keep hourly points for previous weeks. Short-term samples include unconfirmed drops.
 // Keep one pending drop outside the last 90 minutes too, since an agent may be idle
 // for hours. Only a new observation can confirm it, however often the file is polled.
-function sampledTrail(trail, samples, { week, at }, now) {
-  const raw = [...pairs(samples), [at, week.pct]];
+function sampledTrail(trail, samples, { week, at, [QUOTA_TRAIL]: own = [] }, now) {
+  const raw = [...pairs(samples), ...own, [at, week.pct]];
   const { pending, ...merged } = codexTrail([...pairs(trail), ...raw], now, true);
   const recent = new Map();
   if (pending) recent.set(Math.floor(pending[0] / 60000), pending);
@@ -3882,7 +4082,7 @@ function cmp(a, b) {
   return 0;
 }
 
-const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--copilot-quota-network] [--codex-quota-network]\n`;
+const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--copilot-quota-network] [--codex-quota-network] [--omp-quotas [--omp-quota-network]]\n`;
 
 async function main(argv) {
   const t0 = Date.now();
@@ -3908,10 +4108,15 @@ async function main(argv) {
     }
     return imports;
   };
+  // omp's files are written before the folder is read, so this run already shows them. Local
+  // only: connected machines get --no-quotas.
   const [agyLim, freshCopilot, codexCheck] = await Promise.all([
     on('agy') && opt.agyQuotaNetwork && !opt.limits ? agyLimits(home, now, customHome) : null,
     on('copilot') && opt.copilotQuotaNetwork && !opt.agyLimits ? refreshCopilotQuota(home, customHome, opt.now) : null,
     on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshCodexQuota(home, customHome, opt.now) : null,
+    quotaDir && opt.ompQuotas && ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, now).catch((e) => {
+      process.stderr.write(`collect: omp limits not kept: ${e.message}\n`);
+    }),
   ]);
   const readCache = on('copilot') && !opt.agyLimits;
   const cacheAt = readCache ? opt.now ?? Date.now() : undefined;
