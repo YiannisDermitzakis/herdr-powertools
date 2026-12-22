@@ -2710,18 +2710,22 @@ function finish(col, sources, home, now, evals = null, cpCache = [], openCode = 
   // copies of another thread's history (CODEX_BURST_MS) and a model's own limits too (codexResult).
   const codexReadings = [];
   {
-    const firstFile = new Map(); // fingerprint -> [minTs, file]
+    // fingerprint -> [minTs, file, host]: `host` when a host transcript holds it at that time too
+    // (a dev container can share the host's sessions).
+    const firstFile = new Map();
     for (const st of xfiles) for (const l of st.limits) {
-      const f = firstFile.get(l.fp);
-      if (!f || l.ts < f[0]) firstFile.set(l.fp, [l.ts, st.file]);
+      const f = firstFile.get(l.fp), host = st.src.where === 'host';
+      if (!f || l.ts < f[0]) firstFile.set(l.fp, [l.ts, st.file, host]);
+      else if (l.ts === f[0] && host) f[2] = true;
     }
     for (const st of xfiles) st.limits.forEach((l, i, a) => {
       const near = (j) => j >= 0 && j < a.length && Math.abs(a[j].ts - l.ts) <= CODEX_BURST_MS;
       l.copy = near(i - 1) || near(i + 1);
     });
     for (const st of xfiles) for (const l of st.limits) {
-      if (firstFile.get(l.fp)[1] !== st.file || l.copy || codexOwnLimit(l.rl)) continue;
-      codexReadings.push({ ts: l.ts, rl: l.rl, host: st.src.where === 'host' });
+      const [, file, host] = firstFile.get(l.fp);
+      if (file !== st.file || l.copy || codexOwnLimit(l.rl)) continue;
+      codexReadings.push({ ts: l.ts, rl: l.rl, host });
     }
   }
   const { codexLimits, codexHost, codexWindows } = codexResult(codexReadings, now);

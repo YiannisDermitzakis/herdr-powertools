@@ -1368,8 +1368,10 @@ test('limits.codex after a login switch: only the new account\'s readings, under
 test('limits.codex: a dev container\'s readings never join the week or the history of the host\'s account', (t) => {
   const h = codexSwitchHome(t);
   const cid = 'c'.repeat(64), docker = path.join(h.home, '.fake-docker');
-  put(path.join(docker, 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: false, finished: '2026-11-24T09:30:00Z', user: 'vscode',
+  // An exited container is read again only after another run (`finished`).
+  const exited = (finished) => put(path.join(docker, 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: false, finished, user: 'vscode',
     labels: { 'devcontainer.local_folder': '/fixtures/c' } }]));
+  exited('2026-11-24T09:30:00Z');
   const codex = (at, state = ['--state', h.state]) => {
     const c = run(h.home, [...state, '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).limits.codex;
     return [c.week.pct, c.acct];
@@ -1387,6 +1389,12 @@ test('limits.codex: a dev container\'s readings never join the week or the histo
   assert.deepEqual(codex(at + 120_000), [5, h.digest('made-up-1')]);
   assert.deepEqual(kept(), [5]);
   assert.deepEqual(codex(at + 120_000, ['--no-state']), [5, h.digest('made-up-1')]);
+  // A reading both hold (the container shares the host's sessions) is the host's.
+  h.rollout('shared', 9, at + 180_000);
+  h.rollout('shared', 9, at + 180_000, box);
+  exited('2026-11-24T10:30:00Z');
+  assert.deepEqual(codex(at + 200_000), [9, h.digest('made-up-1')]);
+  assert.deepEqual(kept(), [9]);
 });
 
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
