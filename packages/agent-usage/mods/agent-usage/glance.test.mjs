@@ -426,7 +426,8 @@ test("WSL launches both limits polls with the installed collector and their own 
 test("omp's limits ride on the local limits step: on by default, online only by opt-in, never with Agent Usage off", async () => {
   const state = { "agent-usage.claude": false, "agent-usage.codex": false, "agent-usage.copilot": false };
   const calls = [];
-  const { mod, cx } = widget(state, { exec: async (_cmd, args, options) => {
+  let active = true;
+  const { mod, cx } = widget(state, { app: () => ({ active }), exec: async (_cmd, args, options) => {
     calls.push([args.slice(1).join(" "), options.timeout]);
     return { code: 0, stdout: '{"limits":{}}' };
   } });
@@ -434,6 +435,12 @@ test("omp's limits ride on the local limits step: on by default, online only by 
   assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot --omp-quotas", 35_000]]);
   state[OMP_QUOTA_NETWORK] = true;
   assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot --omp-quotas --omp-quota-network", 35_000]]);
+  // An automatic poll goes online only while Herdr is active; a manual refresh always may.
+  active = false;
+  await mod.look(cx, true);
+  assert.deepEqual(calls.splice(0), [["--limits --no-claude --no-codex --no-copilot --omp-quotas", 35_000]]);
+  assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot --omp-quotas --omp-quota-network", 35_000]]);
+  active = true;
   // The online switch alone runs nothing: it only says how omp reads.
   state[OMP_QUOTAS] = false;
   assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot", 20_000]]);

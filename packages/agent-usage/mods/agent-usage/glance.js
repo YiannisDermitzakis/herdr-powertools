@@ -272,7 +272,8 @@ export default class Glance {
       // Codex's session file is read before the limits step reads the login (codexLogin): every
       // reading in it is then older than that login, and one from before a switch to it is left out.
       const tail = on("codex") && checkCodex ? this.readCodexFile() : null;
-      const step = tail ? tail.then(() => this.readLimits(on, onlineCopilot, onlineCodex)) : this.readLimits(on, onlineCopilot, onlineCodex);
+      const limits = () => this.readLimits(on, onlineCopilot, onlineCodex, active);
+      const step = tail ? tail.then(limits) : limits();
       const [doc, local, codex, agy] = await Promise.all([
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
@@ -341,11 +342,13 @@ export default class Glance {
   }
 
   // The collector's limits step. Keep the previous local files on failure (e.g. no Node).
-  async readLimits(on, onlineCopilot, onlineCodex) {
+  // `active`: whether this poll may go online. omp's recorded limits are read either way.
+  async readLimits(on, onlineCopilot, onlineCodex, active) {
     let finish, finishCodex, doc;
     try {
       const flags = ["claude", "codex", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
-      const omp = ompFlags(quotaPrefs(shared));
+      const prefs = quotaPrefs(shared);
+      const omp = ompFlags({ ...prefs, ompNetwork: prefs.ompNetwork && active });
       if (onlineCopilot && on("copilot") && quotaPrefs(shared).copilotOnline) {
         flags.push("--copilot-quota-network");
         finish = beginCheck(shared, setShared, "copilot");

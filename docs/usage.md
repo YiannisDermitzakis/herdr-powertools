@@ -123,8 +123,8 @@ The extension only observes quota fields already present in responses. It makes 
 [omp](https://github.com/can1357/oh-my-pi) keeps its own record of each signed-in account’s limits. Agent Usage asks the installed `omp` for it on this computer: no extension, no sign-in of its own. Each Claude or ChatGPT account omp uses becomes a source under **Additional sources**, named **Claude · Omp** or **Codex · Omp**, and [joins the row of the same account](#same-account-one-row).
 
 - **Recorded limits** are on by default. They read the hourly snapshots omp already keeps (`omp usage --history`), so a reading can be up to an hour old. Nothing goes online. The snapshots also give the week’s chart its history from the window’s start, not just from the first reading.
-- **Online limits** are off by default. They ask omp for fresh limits (`omp usage`). omp may contact Anthropic or OpenAI with its own sign-in for this. If that fails, the recorded limits are used.
-- omp runs at most once every five minutes, with a 15-second limit. Turn either switch off in **Subscriptions → omp**. Signing an account out of omp removes its source at the next successful run. Connected machines are not asked.
+- **Online limits** are off by default. They ask omp for fresh limits (`omp usage`). omp may contact Anthropic or OpenAI with its own sign-in for this. If that fails, or omp names an account without a usable limit, the recorded limits are used. The widget asks online only while Herdr is active.
+- Recorded and online limits are each read at most once every five minutes, with a 15-second limit per run of omp. Turn either switch off in **Subscriptions → omp**. Signing an account out of omp removes its source at the next successful run. Connected machines are not asked.
 
 omp loads Pi extensions too. With the [Pi extension](#set-up-pi) installed for omp, its readings show as a separate **Pi** source that names no account. You don’t need both.
 

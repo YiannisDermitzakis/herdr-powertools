@@ -64,15 +64,16 @@ function fixture(t) {
     appendFileSync(log, JSON.stringify(args) + '\\n');
     const doc = args.includes('--history') ? history : live;
     if (doc === 'fail') process.exit(1);
-    process.stdout.write(JSON.stringify(doc));
+    process.stdout.write(JSON.stringify(doc).replaceAll('"NOW"', Date.now()));
   `);
-  // → { doc, calls }: the printed document and the omp commands this run started.
+  // → { doc, calls }: the printed document and the omp commands this run started. `at` null: the
+  // real clock, and "NOW" in a fake document is when omp answers.
   function run(at, args, fake = {}, { mock = true } = {}) {
     fs.writeFileSync(log, '');
     const env = { ...process.env, FAKE_OMP: JSON.stringify({ live, history, log, ...fake }) };
     if (mock) env.HERDR_USAGE_OMP = JSON.stringify([process.execPath, cli]);
     else delete env.HERDR_USAGE_OMP;
-    const r = spawnSync(process.execPath, [collector, '--home', home, '--now', String(at), '--state', state,
+    const r = spawnSync(process.execPath, [collector, '--home', home, ...(at === null ? [] : ['--now', String(at)]), '--state', state,
       '--no-devcontainers', '--no-rg', ...args], { encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
@@ -144,17 +145,44 @@ test('a failed live read falls back to the recorded readings in the same run', t
   assert.deepEqual(again.calls, [LIVE, HISTORY]);
 });
 
+test('an account the live report names with nothing usable takes its recorded reading; one it doesn\'t name never does', t => {
+  const { run, files, read } = fixture(t);
+  const network = ['--limits', '--omp-quotas', '--omp-quota-network'];
+  const report = (limits, at) => ({ reports: [{ provider: 'anthropic', fetchedAt: at, metadata: { accountId: 'made-up-claude-2' }, limits }] });
+  run(now, network, { live: report([limit(WEEK_MS, now + 2 * day, 1.5)], now) }); // over 100%
+  assert.deepEqual(files(), [omp('claude', claude2)]); // Codex is in the record, but signed out
+  assert.deepEqual([read(omp('claude', claude2)).at, read(omp('claude', claude2)).week.pct], [now - hour, 35]);
+  // A usable live reading, then none: the record is older than the reading kept, which stays.
+  run(now + 6 * minute, network, { live: report([limit(WEEK_MS, now + 2 * day, 0.41)], now + 6 * minute) });
+  run(now + 12 * minute, network, { live: report([], now + 12 * minute) });
+  assert.deepEqual([read(omp('claude', claude2)).at, read(omp('claude', claude2)).week.pct], [now + 6 * minute, 41]);
+});
+
+test('a report omp fetched while the collector waited is not from the future', t => {
+  const { run, read } = fixture(t);
+  const start = Date.now();
+  run(null, ['--limits', '--omp-quotas', '--omp-quota-network'], { history: 'fail', live: { reports: [
+    { provider: 'anthropic', fetchedAt: 'NOW', metadata: { accountId: 'made-up-claude-1' }, limits: [limit(WEEK_MS, start + 3 * day, 0.42)] }] } });
+  const file = read(omp('claude', claude1));
+  assert.equal(file.week.pct, 42);
+  assert.ok(file.at >= start);
+});
+
 test('omp runs at most every 5 minutes per mode, and only when asked, locally and with a command', t => {
   const { dir, run } = fixture(t);
   assert.deepEqual(run(now, ['--limits']).calls, []);
   assert.deepEqual(run(now, ['--limits', '--omp-quotas']).calls, [HISTORY]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { at: now, mode: 'history' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { history: now });
   assert.deepEqual(run(now + 4 * minute, ['--limits', '--omp-quotas']).calls, []);
   assert.deepEqual(run(now + 4 * minute, ['--omp-quotas']).calls, []);
   assert.deepEqual(run(now + 5 * minute, ['--limits', '--omp-quotas']).calls, [HISTORY]);
   // Another mode is another question.
   assert.deepEqual(run(now + 6 * minute, ['--limits', '--omp-quotas', '--omp-quota-network']).calls, [LIVE, HISTORY]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { at: now + 6 * minute, mode: 'network' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.omp-checked'), 'utf8')), { history: now + 5 * minute, network: now + 6 * minute });
+  // Each mode keeps its own time: a run of one doesn't open the other.
+  assert.deepEqual(run(now + 7 * minute, ['--limits', '--omp-quotas']).calls, []);
+  assert.deepEqual(run(now + 10 * minute, ['--limits', '--omp-quotas']).calls, [HISTORY]);
+  assert.deepEqual(run(now + 10 * minute, ['--limits', '--omp-quotas', '--omp-quota-network']).calls, []);
   for (const flags of [['--no-quotas'], ['--agy-limits'], ['--limits', '--no-quotas']]) {
     assert.deepEqual(run(now + day, ['--omp-quotas', ...flags]).calls, [], flags.join(' '));
   }
@@ -235,7 +263,7 @@ test('values a quota file would refuse are left out, never the rest of the readi
     { provider: 'openai-codex', fetchedAt: String(now), metadata: { accountId: 'made-up-codex-2' }, limits: [limit(WEEK_MS, now + day, 0.1)] },
     { provider: 'openai-codex', fetchedAt: now, metadata: { accountId: 'made-up-codex-3' }, limits: [limit(WEEK_MS, now + day, -0.1)] },
   ] };
-  run(now, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: bad });
+  run(now, ['--limits', '--omp-quotas', '--omp-quota-network'], { live: bad, history: { entries: [] } });
   assert.deepEqual(files(), [omp('claude', claude1)]);
   assert.deepEqual(read(omp('claude', claude1)).week, undefined);
   assert.deepEqual(read(omp('claude', claude1)).fiveHour, { pct: 10, resets: now + 2 * hour });

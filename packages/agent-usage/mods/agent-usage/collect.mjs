@@ -1064,26 +1064,33 @@ function ompFile(r, trail) {
   return file.week || file.fiveHour ? file : null;
 }
 
-// Throttled by quotas/.omp-checked ({ at, mode }), written before omp starts so collectors that
-// overlap don't both run it; a dotfile, which readQuotas() skips. After a run that read omp, the
-// files of accounts it no longer reports (signed out) go; a failed run deletes nothing.
-async function ompQuotas(dir, home, customHome, network, now) {
+// Throttled by quotas/.omp-checked (each mode's last run, { history, network }), written before
+// omp starts so collectors that overlap don't both run it; a dotfile, which readQuotas() skips.
+// After a run that read omp, the files of accounts it no longer reports (signed out) go; a failed
+// run deletes nothing. `clock`: the time now, read again after each command, since a live report
+// is fetched while omp runs.
+async function ompQuotas(dir, home, customHome, network, clock) {
   const cmd = quotaCommand('omp', home, customHome);
   if (!cmd) return;
   const marker = path.join(dir, '.omp-checked');
   const mode = network ? 'network' : 'history';
-  const last = readJson(marker);
-  if (last?.mode === mode && Number.isFinite(last.at) && last.at <= now && now - last.at < OMP_EVERY) return;
+  const now = clock(), saved = readJson(marker), checked = {};
+  for (const m of ['history', 'network']) if (Number.isFinite(saved?.[m]) && saved[m] <= now) checked[m] = saved[m];
+  if (now - checked[mode] < OMP_EVERY) return;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeAtomic(marker, { at: now, mode });
+  writeAtomic(marker, { ...checked, [mode]: now });
+  const live = network ? await ompRun(cmd, ['usage', '--json']) : null;
+  let got = ompLive(live, clock());
   // Live readings take their trail from the recorded ones too: one more bounded read, whose
   // failure only leaves the trail out.
-  let recorded;
-  const history = async () => (recorded ??= { doc: await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']) }).doc;
-  let got = network ? ompLive(await ompRun(cmd, ['usage', '--json']), now) : null;
-  got ??= ompHistory(await history(), now);
+  const doc = await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']);
+  const past = ompHistory(doc, clock());
+  // An account the live report names without a reading it can use takes its recorded one. An
+  // account it doesn't name is signed out: the record never brings it back.
+  if (got && past) for (const k of got.seen) if (!got.readings.has(k) && past.readings.has(k)) got.readings.set(k, past.readings.get(k));
+  got ??= past;
   if (!got) return;
-  const trails = ompTrails(await history(), now);
+  const trails = ompTrails(doc, clock());
   const keep = new Set();
   for (const [k, r] of got.readings) {
     const file = ompFile(r, trails.get(k));
@@ -1091,9 +1098,10 @@ async function ompQuotas(dir, home, customHome, network, now) {
     const name = `omp-${r.provider}-${file.account}.json`;
     keep.add(name);
     const p = path.join(dir, name);
-    let text = null;
-    try { text = fs.readFileSync(p, 'utf8'); } catch {}
-    if (text !== JSON.stringify(file)) writeAtomic(p, file);
+    // A recorded snapshot never replaces a newer live reading.
+    const old = readJson(p);
+    const newer = old?.at > file.at && old.at <= clock();
+    if (!newer && JSON.stringify(old) !== JSON.stringify(file)) writeAtomic(p, file);
   }
   // An account omp still names, with no reading this time, keeps its last file.
   for (const k of got.seen) {
@@ -4114,7 +4122,7 @@ async function main(argv) {
     on('agy') && opt.agyQuotaNetwork && !opt.limits ? agyLimits(home, now, customHome) : null,
     on('copilot') && opt.copilotQuotaNetwork && !opt.agyLimits ? refreshCopilotQuota(home, customHome, opt.now) : null,
     on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshCodexQuota(home, customHome, opt.now) : null,
-    quotaDir && opt.ompQuotas && ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, now).catch((e) => {
+    quotaDir && opt.ompQuotas && ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, () => opt.now ?? Date.now()).catch((e) => {
       process.stderr.write(`collect: omp limits not kept: ${e.message}\n`);
     }),
   ]);
