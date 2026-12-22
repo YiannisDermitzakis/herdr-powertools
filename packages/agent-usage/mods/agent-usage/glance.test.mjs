@@ -42,7 +42,7 @@ test("online polls require each opt-in, respect the five-minute cadence and refr
       return { code: 0, stdout: JSON.stringify({ limits: args.includes("--agy-limits") ? { agy } : {} }) };
     },
   });
-  const local = "--limits --no-claude", online = local + " --copilot-quota-network", agy = "--agy-limits --agy-quota-network";
+  const local = "--limits --no-claude --no-codex", online = local + " --copilot-quota-network", agy = "--agy-limits --agy-quota-network";
   await mod.look(cx, true);
   assert.deepEqual(calls.splice(0), [local]);
   state[AGY_QUOTA_NETWORK] = true;
@@ -321,13 +321,12 @@ test("an older dashboard result leaves the next Agy poll due five minutes after 
 });
 
 test("the feature switch stops even independent polls and a hidden timer, then restarts once", async () => {
-  const options = { agent_usage: false }, state = { "powertools.features": options }, timers = new Set();
+  const options = { agent_usage: false }, state = { "powertools.features": options, "agent-usage.codex": false }, timers = new Set();
   const { mod, cx, settle } = widget(state);
   cx.timer = { every(_ms, fn) { timers.add(fn); return { cancel: () => timers.delete(fn) }; } };
   let release, polls = 0, fallbacks = 0;
   mod.readLimits = () => { polls++; return new Promise(resolve => { release = resolve; }); };
   mod.readClaude = async () => { fallbacks++; };
-  mod.readCodex = async () => null;
   mod.start(cx);
   await mod.look(cx, true, true);
   assert.equal(polls, 0);
@@ -354,10 +353,10 @@ test("the feature switch stops even independent polls and a hidden timer, then r
 
 test("an old manual poll cannot end the new refresh after switching off and back on", async () => {
   const options = {};
-  const { mod, cx } = widget({ "powertools.features": options });
+  const { mod, cx } = widget({ "powertools.features": options, "agent-usage.codex": false });
   const pending = [];
   mod.readLimits = () => new Promise(resolve => pending.push(resolve));
-  mod.readClaude = mod.readCodex = async () => null;
+  mod.readClaude = async () => null;
   const old = mod.look(cx, true, true);
   options.agent_usage = false;
   mod.stop();
@@ -418,7 +417,7 @@ test("WSL launches both limits polls with the installed collector and their own 
   await mod.look(cx, true);
   const file = "D:\\Demo App\\mods\\agent-usage\\collect.mjs";
   assert.deepEqual(calls, [
-    [[file, "--limits", "--no-claude"], 20_000],
+    [[file, "--limits", "--no-claude", "--no-codex"], 20_000],
     [[file, "--agy-limits", "--agy-quota-network"], 35_000],
   ]);
 });
@@ -477,6 +476,15 @@ test("after a Codex login switch the session file's reading is the new login's, 
   // No login from the limits step: the session's reading names no account, and the lower one is
   // held against the collection's, as before.
   assert.deepEqual((await look(null, line(now - 60_000, 5))).codex, [80, acct(1)]);
+  // A switch to account 2 while the poll runs, and its reply: the session file is read before the
+  // login, so the reply is never named for account 1's login.
+  let read = false;
+  const { mod, cx } = widget({ "agent-usage.claude": false, "agent-usage.copilot": false, [dashboard]: collected }, {
+    exec: async () => ({ code: 0, stdout: JSON.stringify({ at: now, quotasAt: now, quotas: [], limits: {},
+      codexLogin: read ? { acct: acct(2), since: now - 120_000 } : { acct: acct(1), since: null } }) }),
+    home: () => "/fixture", sh: async () => { read = true; return { code: 0, stdout: line(now - 60_000, 5) + "\n" }; }, codexLast, codexPick, sampledCodexWeek });
+  await mod.look(cx, true, true);
+  assert.deepEqual([mod.codex.week.pct, mod.codex.acct], [5, acct(2)]);
 });
 
 test("the cache file alone keeps the collected peak of the same week only for the same account", async () => {

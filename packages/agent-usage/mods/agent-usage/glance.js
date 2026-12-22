@@ -268,11 +268,14 @@ export default class Glance {
       // Local quota files work even when all agents are disabled. They share the Node poll.
       const onlineCodex = active && on("codex") && this.prefs.codexOnline && (manual || now - this.codexOnlineAt >= SLOW_POLL);
       if (onlineCodex) this.codexOnlineAt = now;
-      const step = this.readLimits(on, onlineCopilot, onlineCodex);
+      // Codex's session file is read before the limits step reads the login (codexLogin): every
+      // reading in it is then older than that login, and one from before a switch to it is left out.
+      const tail = on("codex") && checkCodex ? this.readCodexFile() : null;
+      const step = tail ? tail.then(() => this.readLimits(on, onlineCopilot, onlineCodex)) : this.readLimits(on, onlineCopilot, onlineCodex);
       const [doc, local, codex, agy] = await Promise.all([
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
-        !on("codex") ? null : checkCodex ? step.then((d) => this.readCodex(id, d?.codexLogin)) : this.codex,
+        !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => this.readCodex(id, file, d?.codexLogin)) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
       if (!usageOn()) return this.stop();
@@ -340,7 +343,7 @@ export default class Glance {
   async readLimits(on, onlineCopilot, onlineCodex) {
     let finish, finishCodex, doc;
     try {
-      const flags = ["claude", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
+      const flags = ["claude", "codex", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
       if (onlineCopilot && on("copilot") && quotaPrefs(shared).copilotOnline) {
         flags.push("--copilot-quota-network");
         finish = beginCheck(shared, setShared, "copilot");
@@ -384,18 +387,23 @@ export default class Glance {
     return { ...reading, at };
   }
 
-  // Codex's reading: the newest session file's or the snapshot's, per window kind (codexPick).
-  // `login`: the limits step's `codexLogin` ({ acct, since }), the collector's rule for whose a
-  // session reading is: one from before `since` is the account's before and is left out, a later
-  // one is the login's. Without it (no limits step) the file's reading names no account. The
-  // snapshot's has the collection's own. Readings of two known accounts never combine: the newer
-  // stands, and what was kept between polls of the other goes.
-  async readCodex(id, login) {
-    let file = null, snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
+  // The newest session file's reading (codexLast), or null.
+  async readCodexFile() {
     try {
       const r = await sh(["-c", CODEX_READ, "sh", CODEX_SESSIONS()], { timeout: 5000 });
-      if (r.code === 0 && r.stdout.trim()) file = codexLast(r.stdout);
+      if (r.code === 0 && r.stdout.trim()) return codexLast(r.stdout);
     } catch {}
+    return null;
+  }
+
+  // Codex's reading: the session file's (`file`, read before `login`) or the snapshot's, per window
+  // kind (codexPick). `login`: the limits step's `codexLogin` ({ acct, since }), the collector's rule
+  // for whose a session reading is: one from before `since` is the account's before and is left
+  // out, a later one is the login's. Without it (no limits step) the file's reading names no
+  // account. The snapshot's has the collection's own. Readings of two known accounts never combine:
+  // the newer stands, and what was kept between polls of the other goes.
+  async readCodex(id, file, login) {
+    let snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
     if (!usageOn()) return null;
     if (!snap) {
       try { snap = snapshotCodex(JSON.parse(await readTextFile(SNAPSHOT()) ?? "null")); } catch {}
