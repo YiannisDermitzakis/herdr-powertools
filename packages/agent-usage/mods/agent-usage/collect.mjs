@@ -3085,6 +3085,25 @@ function codexResult(readings, now, since = -Infinity) {
   return { codexLimits, codexHost, codexWindows };
 }
 
+// Joins the windows of codexResult() to the weeks kept (`weeks`, by reset, changed in place): every
+// window the transcripts still hold joins the one kept under a reset close to its own; the trail,
+// its restarts and the reading are worked out again from both.
+// → the current window's { key, week }, and whether `weeks` changed
+function joinCodexWeeks(weeks, windows, now) {
+  let key = null, week = null, changed = false;
+  for (const win of windows || []) {
+    const k = Object.keys(weeks).find((x) => Math.abs(Number(x) - win.resets) <= CODEX_JITTER_MS) ?? String(win.resets);
+    const old = pairs(weeks[k]);
+    const merged = win.current ? codexTrail([...old, ...win.points], now)
+      : codexTrail([...old, ...win.trail]);
+    if (JSON.stringify(merged.trail) !== JSON.stringify(weeks[k])) { weeks[k] = merged.trail; changed = true; }
+    if (win.current) { key = k; week = merged; }
+  }
+  const keys = Object.keys(weeks).sort((a, b) => Number(a) - Number(b));
+  while (keys.length > TRAIL_WEEKS) { delete weeks[keys.shift()]; changed = true; }
+  return { key, week, changed };
+}
+
 // Names the Codex reading (`codex`, the newest of codexResult()) for the host login when it is that
 // login's: a host transcript's (a dev container has its own login), made since `from` (codexFrom()).
 // Without a recorded switch (`checked` false: no state), the week shown must also be that reading's
@@ -3790,22 +3809,22 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
       codex = res.codexLimits;
     }
     const xweeks = l.codexWeeks && typeof l.codexWeeks === 'object' ? l.codexWeeks : {};
-    // Codex: every window the transcripts still hold joins the one kept under a reset close to
-    // its own; the trail, its restarts and the reading are worked out again from both.
-    let xkey = null, xnow = null;
-    for (const win of res.codexWindows || []) {
-      const k = Object.keys(xweeks).find((x) => Math.abs(Number(x) - win.resets) <= CODEX_JITTER_MS) ?? String(win.resets);
-      const old = pairs(xweeks[k]);
-      const merged = win.current ? codexTrail([...old, ...win.points], now)
-        : codexTrail([...old, ...win.trail]);
-      if (JSON.stringify(merged.trail) !== JSON.stringify(xweeks[k])) { xweeks[k] = merged.trail; lchanged = true; }
-      if (win.current) { xkey = k; xnow = merged; }
+    // The weeks kept are the recorded account's: only host readings join them. A dev container's
+    // are of its own login, maybe another account.
+    const host = l.codexAcct !== undefined && res.codexReadings.some((x) => !x.host)
+      ? codexResult(res.codexReadings.filter((x) => x.host), now, l.codexSince) : res;
+    let joined = joinCodexWeeks(xweeks, host.codexWindows, now), shown = xweeks;
+    if (joined.changed) lchanged = true;
+    if (res.codexHost) codex = host.codexLimits;
+    else if (host !== res) {
+      // The newest reading is a container's: it is shown with every reading, and none of that kept.
+      shown = { ...xweeks };
+      joined = joinCodexWeeks(shown, res.codexWindows, now);
     }
-    const xkeys = Object.keys(xweeks).sort((a, b) => Number(a) - Number(b));
-    while (xkeys.length > TRAIL_WEEKS) { delete xweeks[xkeys.shift()]; lchanged = true; }
+    const { key: xkey, week: xnow } = joined;
     if (codex) {
       if (codex.week && xnow) Object.assign(codex.week, xnow);
-      codex.weeks = earlierCodexWeeks(xweeks, xkey);
+      codex.weeks = earlierCodexWeeks(shown, xkey);
       if (login) nameCodex(codex, res.codexHost, login, codexFrom(l, login), true);
     }
     let key = null;
@@ -3993,9 +4012,14 @@ async function main(argv) {
   const limits = on('claude') ? claudeLimits(home) : null;
   let codex = res.codexLimits;
   if (codex) {
-    codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
     // Without state, no switch is recorded: since auth.json became the login's (history() names it otherwise).
     const login = !stateDir && codexLogin(home);
+    // The login's week holds no dev container's readings: see history().
+    if (login && res.codexHost && res.codexReadings.some((x) => !x.host)) {
+      Object.assign(res, codexResult(res.codexReadings.filter((x) => x.host), now));
+      codex = res.codexLimits;
+    }
+    codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
     if (login) nameCodex(codex, res.codexHost, login, codexFrom(null, login), false);
   }
   // Copilot on with no reading at all: an empty one, so history() still gives its earlier months;

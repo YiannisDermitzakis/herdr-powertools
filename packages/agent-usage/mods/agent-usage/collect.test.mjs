@@ -1324,9 +1324,9 @@ function codexSwitchHome(t) {
     digest: (id) => createHash('sha256').update(`agent-usage-account:codex:${id}`).digest('hex'),
     // A login (a new file) or a token refresh (the same account written again): when auth.json became it.
     signIn(id) { pause(); put(auth, JSON.stringify({ tokens: { account_id: id } })); const at = fs.statSync(auth).ctimeMs; pause(); return at; },
-    rollout(name, pct, at) {
+    rollout(name, pct, at, dir = path.join(home, '.codex', 'sessions', '2026', '12', '20')) {
       const ts = new Date(at).toISOString();
-      put(path.join(home, '.codex', 'sessions', '2026', '12', '20', `rollout-${name}.jsonl`), jl(
+      put(path.join(dir, `rollout-${name}.jsonl`), jl(
         { timestamp: ts, type: 'session_meta', payload: { id: name, session_id: name, cwd: '/fixtures/s' } },
         { timestamp: ts, type: 'turn_context', payload: { cwd: '/fixtures/s', model: 'gpt-x' } },
         tokenCount(ts, null, null, { primary: { used_percent: pct, window_minutes: 10080, resets_at: resets }, secondary: null, plan_type: 'pro' })));
@@ -1363,6 +1363,30 @@ test('limits.codex after a login switch: only the new account\'s readings, under
   h.rollout('c', 6, Math.ceil(refresh) + 5);
   assert.deepEqual(codex(refresh + 60_000), [6, h.digest('made-up-2')]);
   assert.deepEqual(codex(refresh + 60_000, ['--no-state']), [80, undefined]);
+});
+
+test('limits.codex: a dev container\'s readings never join the week or the history of the host\'s account', (t) => {
+  const h = codexSwitchHome(t);
+  const cid = 'c'.repeat(64), docker = path.join(h.home, '.fake-docker');
+  put(path.join(docker, 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: false, finished: '2026-11-24T09:30:00Z', user: 'vscode',
+    labels: { 'devcontainer.local_folder': '/fixtures/c' } }]));
+  const codex = (at, state = ['--state', h.state]) => {
+    const c = run(h.home, [...state, '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).limits.codex;
+    return [c.week.pct, c.acct];
+  };
+  const kept = () => Object.values(h.saved().codexWeeks).flat().map(([, pct]) => pct);
+  const box = path.join(docker, cid, 'fs', 'home/vscode/.codex/sessions/2026/12/20');
+  const at = Math.ceil(h.signIn('made-up-1'));
+  h.rollout('host-1', 4, at + 1000);
+  h.rollout('box-1', 80, at + 2000, box);
+  // The container's is the newest: shown, for no account, and not kept with the host's.
+  assert.deepEqual(codex(at + 10_000), [80, undefined]);
+  assert.deepEqual(kept(), [4]);
+  // The host replied since, too soon to confirm a drop: its own week, named for its login.
+  h.rollout('host-2', 5, at + 60_000);
+  assert.deepEqual(codex(at + 120_000), [5, h.digest('made-up-1')]);
+  assert.deepEqual(kept(), [5]);
+  assert.deepEqual(codex(at + 120_000, ['--no-state']), [5, h.digest('made-up-1')]);
 });
 
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
