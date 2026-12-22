@@ -272,7 +272,7 @@ export default class Glance {
       const [doc, local, codex, agy] = await Promise.all([
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
-        !on("codex") ? null : checkCodex ? this.readCodex(id) : this.codex,
+        !on("codex") ? null : checkCodex ? step.then((d) => this.readCodex(id, d?.codexLogin)) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
       if (!usageOn()) return this.stop();
@@ -385,7 +385,12 @@ export default class Glance {
   }
 
   // Codex's reading: the newest session file's or the snapshot's, per window kind (codexPick).
-  async readCodex(id) {
+  // `login`: the limits step's `codexLogin` ({ acct, since }), the collector's rule for whose a
+  // session reading is: one from before `since` is the account's before and is left out, a later
+  // one is the login's. Without it (no limits step) the file's reading names no account. The
+  // snapshot's has the collection's own. Readings of two known accounts never combine: the newer
+  // stands, and what was kept between polls of the other goes.
+  async readCodex(id, login) {
     let file = null, snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
     try {
       const r = await sh(["-c", CODEX_READ, "sh", CODEX_SESSIONS()], { timeout: 5000 });
@@ -396,16 +401,29 @@ export default class Glance {
       try { snap = snapshotCodex(JSON.parse(await readTextFile(SNAPSHOT()) ?? "null")); } catch {}
     }
     if (!usageOn() || id !== this.pollId) return null;
-    // The session tail names no account: the last collection's stands for it.
-    const acct = snap ? snap.acct : this.codex?.acct;
-    if (!file?.week && !file?.short && (!snap?.at || this.codex?.week?.at > snap.at)) return this.codex && acct !== this.codex.acct ? { ...this.codex, acct } : this.codex;
+    if (file && login?.since != null && !(file.at >= login.since)) file = null;
+    const fileAcct = file && typeof login?.acct === "string" ? login.acct : null;
+    const differ = (x, y) => Boolean(x && y && x !== y);
+    if (file && snap && differ(fileAcct, snap.acct)) {
+      if ((file.at ?? 0) >= (snap.at ?? 0)) snap = null;
+      else file = null;
+    }
+    const acct = (file?.week || file?.short ? fileAcct : null) ?? snap?.acct ?? null;
+    if (acct && this.codexKeepAcct !== acct) {
+      this.codexKeep = {};
+      this.codexKeepAcct = acct;
+    }
+    const prev = this.codex && !differ(this.codex.acct, acct) ? this.codex : null;
+    if (!file?.week && !file?.short && (!snap?.at || prev?.week?.at > snap.at)) return prev;
+    const from = {};
     const pick = (k, a, b) => {
       const x = codexPick(a && { at: file.at, r: a }, b && { at: snap.at, r: b }, this.codexKeep[k]);
       this.codexKeep[k] = x.keep;
+      from[k] = x.r && x.r === a ? fileAcct : snap?.acct ?? null;
       if (x.r?.pct == null) return x.r;
       const at = x.r === a ? file.at : snap?.at;
       if (k !== "week") return { ...x.r, at };
-      return sampledCodexWeek(x.r, at, [snap?.week, this.codex?.week], x.keep?.cut);
+      return sampledCodexWeek(x.r, at, [snap?.week, prev?.week], x.keep?.cut);
     };
     const byDuration = r => {
       const shorts = r?.shorts ?? (r?.short ? [r.short] : []);
@@ -416,7 +434,10 @@ export default class Glance {
     };
     const a = byDuration(file), b = byDuration(snap);
     const shorts = [...new Set([...a.keys(), ...b.keys()])].map(ms => pick(ms, a.get(ms), b.get(ms))).filter(Boolean);
-    return { week: pick("week", file?.week, snap?.week), shorts, short: shorts[0] ?? null, ...(acct && { acct }) };
+    const week = pick("week", file?.week, snap?.week);
+    // The reading's account is that of the source its week came from, else its first short window's.
+    const named = week ? from.week : shorts.length ? from[shorts[0].windowMs] : null;
+    return { week, shorts, short: shorts[0] ?? null, ...(named && { acct: named }) };
   }
 
   // A transient failure leaves the last known reading with its original timestamp.

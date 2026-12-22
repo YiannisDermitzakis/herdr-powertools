@@ -773,10 +773,15 @@ export default class Usage extends View {
     // A reading linked to a built-in agent is drawn in that agent's place, with its projects:
     // the colors go by what is drawn. Codex's online readings are linked at each rebuild
     // (buildCodexViews()), from the rows kept in the snapshot.
-    // A source of Codex's account joins it without a link, an online one maybe after this scan.
+    // A source of Codex's account joins it without a link, an online one maybe after this scan. With
+    // no reading of its own (no session files), the Codex row takes the account of its sources
+    // when they name one (sourceGroups()).
     const acct = data.codex?.acct;
+    const lx0 = data.codex;
+    const ownReading = lx0?.week?.pct != null || [lx0?.primary, lx0?.secondary].some(x => x?.pct != null);
+    const codexFile = (q) => q.provider === "codex" && typeof q.acct === "string" && q.acct !== "" && (!acct || q.acct === acct);
     const linksCodex = on.includes("codex") && (Object.values(prefs.links).includes("codex") ||
-      Boolean(acct) && (prefs.codexOnline || quotas.some(q => q.provider === "codex" && q.acct === acct)));
+      (Boolean(acct) || !ownReading) && (prefs.codexOnline || quotas.some(codexFile)));
     const codexRows = linksCodex ? windowDigest(data.rows, "codex", now) : null;
     const codexViews = this.codexViewsOf(data.codex, data.rows, quotas, quotaPrefs(shared), now);
     const linked = { ...(quotaPrefs(shared).codexSources.length ? withoutCodex(imports) : imports), ...codexViews, ...accounts };

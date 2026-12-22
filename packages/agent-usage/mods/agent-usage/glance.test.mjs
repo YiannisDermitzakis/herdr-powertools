@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { events } from "../../../../docs/tests/mod-view.mjs";
 import { AGENTS, CODEX_QUOTA_NETWORK, AGY_QUOTA_NETWORK, COPILOT_QUOTA_NETWORK, quotaAgentsOn } from "./usage-agents.js";
 import { mergeAgy, codexFiveHour, beginCheck, beginCodexCheck, POLL_SOURCES, settingsSources, ONLINE_CHECKS, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId } from "./subscriptions.js";
-import { widgetRows, dur, codexPick, sampledCodexWeek } from "./limits.js";
+import { widgetRows, dur, codexPick, codexLast, sampledCodexWeek } from "./limits.js";
 import { WEEK_MS, HOUR_MS } from "./pace.js";
 
 const source = new URL("glance.js", import.meta.url);
@@ -451,6 +451,32 @@ test("the poll keeps each built-in reading's account: Claude's from the limits s
   assert.deepEqual(settingsSources(k => state[k]).claude, { acct: acct(3) });
   state[dashboard].claude.acct = acct(3);
   assert.equal(settingsSources(k => state[k]).claude.pct, 61);
+});
+
+test("after a Codex login switch the session file's reading is the new login's, never the last collection's account", async () => {
+  const now = Date.now(), acct = n => String(n).repeat(64), resets = now + WEEK_MS;
+  const line = (at, pct) => JSON.stringify({ timestamp: new Date(at).toISOString(), type: "event_msg",
+    payload: { type: "token_count", rate_limits: { primary: { used_percent: pct, window_minutes: 10080, resets_at: resets / 1000 }, secondary: null, limit_id: "codex" } } });
+  // Another app's file of account 1, and the last dashboard collection, of account 1 at 80%.
+  const file1 = { provider: "codex", source: "omp", account: "a", acct: acct(1), at: now - 500, week: { pct: 81, resets } };
+  const collected = { at: now - 3_600_000, codex: { at: now - 3_600_000, week: { pct: 80, resets, at: now - 3_600_000, windowMs: WEEK_MS, samples: [] }, shorts: [], acct: acct(1) } };
+  const look = async (login, tail) => {
+    const state = { "agent-usage.claude": false, "agent-usage.copilot": false, [dashboard]: collected };
+    const { mod, cx } = widget(state, {
+      exec: async () => ({ code: 0, stdout: JSON.stringify({ at: now, quotasAt: now, quotas: [file1], limits: {}, ...(login && { codexLogin: login }) }) }),
+      home: () => "/fixture", sh: async () => ({ code: 0, stdout: tail + "\n" }), codexLast, codexPick, sampledCodexWeek });
+    await mod.look(cx, true, true);
+    return { codex: [mod.codex.week.pct, mod.codex.acct], rows: Object.fromEntries(mod.render(cx).map(r => [r.agent, r.pct])) };
+  };
+  // Signed in to account 2 since two minutes, which replied 5% a minute ago: its reading, under its
+  // name. Account 1's file is not merged into it.
+  assert.deepEqual(await look({ acct: acct(2), since: now - 120_000 }, line(now - 60_000, 5)),
+    { codex: [5, acct(2)], rows: { codex: 5, [quotaId(file1)]: 81 } });
+  // The session's reading is from before the switch: account 1's, left out. The collection's stands.
+  assert.deepEqual((await look({ acct: acct(2), since: now - 30_000 }, line(now - 60_000, 5))).codex, [80, acct(1)]);
+  // No login from the limits step: the session's reading names no account, and the lower one is
+  // held against the collection's, as before.
+  assert.deepEqual((await look(null, line(now - 60_000, 5))).codex, [80, acct(1)]);
 });
 
 test("the cache file alone keeps the collected peak of the same week only for the same account", async () => {
