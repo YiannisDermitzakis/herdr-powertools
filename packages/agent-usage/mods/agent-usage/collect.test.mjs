@@ -1365,6 +1365,8 @@ test('limits.codex after a login switch: only the new account\'s readings, under
   const switched = h.saved();
   assert.deepEqual([switched.codexAcct, switched.codexSince], [h.digest('made-up-2'), two]);
   assert.equal(Object.values(switched.codexWeeks).flat().some(([, pct]) => pct === 80), false);
+  // Account 1's week is kept under it, for a switch back.
+  assert.deepEqual(Object.entries(switched.codexOthers).map(([a, o]) => [a, Object.values(o.weeks).flat().map(([, pct]) => pct)]), [[h.digest('made-up-1'), [80]]]);
   // A token refresh moves auth.json, not the account: the reading from before it is still the login's.
   const refresh = h.signIn('made-up-2');
   assert.deepEqual(codex(refresh + 60_000), [5, h.digest('made-up-2')]);
@@ -1566,6 +1568,22 @@ test('of a Codex sign-in file nothing but the account\'s digest is printed, logg
     container(i % 2 === 0);
     assert.doesNotMatch(all(at + (i + 2) * 60_000), secret, String(i));
   });
+});
+
+test('Codex weeks: a switch back to an account goes on with its own history', (t) => {
+  const h = codexSwitchHome(t);
+  const codex = (at) => run(h.home, ['--state', h.state, '--no-devcontainers', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).limits.codex;
+  const one = h.signIn('made-up-1');
+  h.rollout('a', 40, one - 2 * 3_600_000);
+  codex(one + 10);
+  const two = h.signIn('made-up-2');
+  h.rollout('b', 5, Math.ceil(two) + 5);
+  assert.deepEqual(codex(two + 60_000).week.trail.map((p) => p[1]), [5]);
+  const back = h.signIn('made-up-1');
+  h.rollout('c', 45, Math.ceil(back) + 5);
+  const r = codex(back + 60_000);
+  assert.deepEqual([r.acct, r.week.pct, r.week.trail.map((p) => p[1])], [h.digest('made-up-1'), 45, [40, 45]]);
+  assert.deepEqual(Object.keys(h.saved().codexOthers), [h.digest('made-up-2')]);
 });
 
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
