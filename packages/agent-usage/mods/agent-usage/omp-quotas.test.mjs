@@ -210,13 +210,16 @@ test('a collector that waited for the lock sees the run another one took meanwhi
   const { dir, start } = fixture(t);
   const lock = path.join(dir, '.lock'), marker = path.join(dir, '.omp-checked');
   fs.mkdirSync(lock, { recursive: true });
-  const taken = start(now, ['--limits', '--omp-quotas']), other = start(now, ['--limits', '--omp-quotas', '--omp-quota-network']);
+  const taken = start(null, ['--limits', '--omp-quotas']), other = start(null, ['--limits', '--omp-quotas', '--omp-quota-network']);
   await new Promise((r) => setTimeout(r, 600)); // both are waiting
-  fs.writeFileSync(marker, JSON.stringify({ history: now - 1 }));
+  const at = Date.now(); // later than either began
+  fs.writeFileSync(marker, JSON.stringify({ history: at }));
   fs.rmdirSync(lock);
   await Promise.all([taken.done, other.done]);
   assert.deepEqual([taken.calls(), other.calls()], [0, 2]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), { history: now - 1, network: now });
+  const marks = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(marks.history, at);
+  assert.ok(marks.network >= at);
 });
 
 test('a run that ends after a newer one neither brings back a signed-out account nor removes the new one', async t => {

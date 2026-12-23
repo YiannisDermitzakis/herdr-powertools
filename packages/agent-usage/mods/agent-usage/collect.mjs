@@ -1077,21 +1077,22 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   if (!cmd) return;
   const marker = path.join(dir, '.omp-checked');
   const mode = network ? 'network' : 'history';
-  const now = clock();
-  const last = () => {
+  // → the marks to write to take a run at `at`, or null when this mode's last is too recent
+  const take = (at) => {
     const saved = readJson(marker), checked = {};
-    for (const m of ['history', 'network']) if (Number.isFinite(saved?.[m]) && saved[m] <= now) checked[m] = saved[m];
-    return checked;
+    for (const m of ['history', 'network']) if (Number.isFinite(saved?.[m]) && saved[m] <= at) checked[m] = saved[m];
+    return at - checked[mode] < OMP_EVERY ? null : { ...checked, [mode]: at };
   };
-  if (now - last()[mode] < OMP_EVERY) return;
+  if (!take(clock())) return;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const mine = withLock(dir, () => {
-    const checked = last(); // again: another collector may have taken this run meanwhile
-    if (now - checked[mode] < OMP_EVERY) return false;
-    writeAtomic(marker, { ...checked, [mode]: now });
-    return true;
+  // Again under the lock, by the time it is then: another collector may have taken this run while
+  // this one waited, and its mark must not look like one from the future.
+  const now = withLock(dir, () => {
+    const at = clock(), marks = take(at);
+    if (marks) writeAtomic(marker, marks);
+    return marks && at;
   });
-  if (!mine) return;
+  if (now === null) return;
   const live = network ? await ompRun(cmd, ['usage', '--json']) : null;
   let got = ompLive(live, clock());
   // Live readings take their trail from the recorded ones too: one more bounded read, whose
