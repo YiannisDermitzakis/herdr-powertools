@@ -683,45 +683,23 @@ async function readOpenCode(file) {
 const ACCT = /^[0-9a-f]{64}$/;
 const accountDigest = (provider, id) => createHash('sha256').update(`agent-usage-account:${provider}:${id}`).digest('hex');
 
-// Codex's sign-in file, auth.json, holds its tokens: it is NEVER opened, here or in a dev container.
-// Only its metadata is looked at (`from`: ctime, size, inode), and Codex itself is asked whose the
-// sign-in is when that changed (codexRequest(), `account/read`, which needs no network).
-const CODEX_ASK_MS = 10 * 60_000; // no account in the answer, or no answer: asked again after this
-const sameFrom = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
-
-// The metadata of the sign-in beside the host transcripts read (<home>/.codex; $CODEX_HOME's
-// sessions aren't read, so neither is its login). → [ctimeMs, size, ino], or null without one
-function codexSignIn(home) {
-  try { const s = fs.statSync(path.join(home, '.codex', 'auth.json')); return [s.ctimeMs, s.size, s.ino]; } catch { return null; }
+// The account a Codex sign-in file (`doc`, a parsed auth.json) is of. The file holds the tokens too:
+// nothing of it but this digest is ever kept, printed or logged. → digest, or null (an API key)
+function codexAcctOf(doc) {
+  const id = doc?.tokens?.account_id;
+  return typeof id === 'string' && id ? accountDigest('codex', id) : null;
 }
 
-// Whose a sign-in is. `asked`: the last answer kept, { from, acct, at }, good for the same `from`;
-// `ask()` asks Codex, `look()` gives the metadata again: a login meanwhile leaves it unknown, to be
-// asked about at once (`at` 0). → { from, acct (null: none, or not known), at }, or null without a sign-in
-async function askedLogin(from, asked, now, ask, look) {
-  if (!from) return null;
-  if (sameFrom(asked?.from, from) && (asked.acct ? ACCT.test(asked.acct) : Math.abs(now - asked.at) < CODEX_ASK_MS)) return asked;
-  const acct = (await ask())?.acct ?? null;
-  const after = await look();
-  return sameFrom(after, from) ? { from, acct, at: now } : after && { from: after, acct: null, at: 0 };
-}
-
-// From when the readings of a sign-in are its account's. `known`: { acct, since, unsure }, `unsure`
-// the metadata of the first sign-in since the last answer that named no account. Another account's
-// count from its sign-in on. So do those of the same account after a sign-in nobody could name: what
-// was used in between may be another's. → ms, or null for all of them
-function loginSince({ acct, since, unsure }, login) {
-  const other = acct !== undefined && acct !== login.acct;
-  return other || (unsure && !sameFrom(unsure, login.from)) ? login.from[0] : since ?? null;
-}
-
-// Codex CLI's ChatGPT login on the host: its account's digest, and since when auth.json is what it
-// is (`from[0]`, its ctime: a login, a token refresh or a switcher's rename moves it). An API key
-// login has none (`acct` null). → { from, acct, at } or null
-async function codexLogin(home, customHome, asked, now) {
-  const cmd = quotaCommand('codex', home, customHome);
-  return askedLogin(codexSignIn(home), asked, now,
-    () => cmd && codexRequest(cmd, null, { CODEX_HOME: path.join(home, '.codex') }), () => codexSignIn(home));
+// Codex CLI's ChatGPT login on the host: the account of the auth.json beside the transcripts read
+// (<home>/.codex; $CODEX_HOME's sessions aren't read, so neither is its login), and since when the
+// file is what it is (`at`, its ctime: a login, a token refresh or a switcher's rename moves it). An
+// API key login has none. Read before the stat: a login in between only makes `at` later.
+// → { acct, at } or null
+function codexLogin(home) {
+  const file = path.join(home, '.codex', 'auth.json');
+  const acct = codexAcctOf(readJson(file));
+  if (!acct) return null;
+  try { return { acct, at: fs.statSync(file).ctimeMs }; } catch { return null; }
 }
 
 // The account the Codex history in limits.json is of (`codexAcct`), and since when (`codexSince`).
@@ -729,37 +707,21 @@ async function codexLogin(home, customHome, asked, now) {
 // before the time auth.json became the new login's is the account's before, never this one's
 // (codexResult() leaves it out). The switch's time is kept: a token refresh moves auth.json later
 // but keeps the account, and changes nothing. History kept before accounts were recorded is the
-// first account's (no `codexSince`). The answer itself is kept too (`codexAsked`). A sign-in that
-// names no account (an API key, or no answer) leaves the account and its weeks, but no reading since
-// is the account's (`codexUnsure`: loginSince()). → whether `l` changed
+// first account's (no `codexSince`). → whether `l` changed
 function codexAccount(l, login) {
-  if (!login) return false;
-  const state = () => JSON.stringify([l.codexAsked, l.codexAcct, l.codexSince, l.codexUnsure]);
-  const before = state();
-  l.codexAsked = login;
-  if (!login.acct) l.codexUnsure ??= login.from;
-  else {
-    l.codexSince = loginSince({ acct: l.codexAcct, since: l.codexSince, unsure: l.codexUnsure }, login) ?? undefined;
-    if (l.codexAcct !== undefined && l.codexAcct !== login.acct) l.codexWeeks = {};
-    l.codexAcct = login.acct;
-    l.codexUnsure = undefined;
+  if (!login || l.codexAcct === login.acct) return false;
+  if (l.codexAcct !== undefined) {
+    l.codexWeeks = {};
+    l.codexSince = login.at;
   }
-  return before !== state();
-}
-
-// The login under the state lock: `login` was asked about before it. A newer poll may have saved a
-// switch meanwhile (its answer then stands), or the sign-in changed again (nobody knows whose it is).
-function settledLogin(l, home, login) {
-  const from = login && codexSignIn(home);
-  if (!from) return null;
-  const now = sameFrom(login.from, from) ? login : { from, acct: null, at: 0 };
-  return !now.acct && l.codexAsked?.acct && sameFrom(l.codexAsked.from, from) ? l.codexAsked : now;
+  l.codexAcct = login.acct;
+  return true;
 }
 
 // From when a host transcript's reading is the login's: since the recorded switch to it, or all of
 // them when none was recorded. Without that record (no state, or limits.json of another account),
 // since auth.json became what it is.
-const codexFrom = (l, login) => (l && l.codexAcct === login.acct ? l.codexSince ?? null : login.from[0]);
+const codexFrom = (l, login) => (l && l.codexAcct === login.acct ? l.codexSince ?? null : login.at);
 
 function quotaCommand(name, home, customHome) {
   const mock = process.env['HERDR_USAGE_' + name.toUpperCase()];
@@ -837,8 +799,8 @@ exit $process.ExitCode
 // Quote each native argument separately, including trailing backslashes.
 const winArg = value => '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, s => s + s) + '"';
 
-function spawnQuota(cmd, args, stdin = 'ignore', env = {}) {
-  const options = { stdio: [stdin, 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, ...env } };
+function spawnQuota(cmd, args, stdin = 'ignore') {
+  const options = { stdio: [stdin, 'pipe', 'ignore'], windowsHide: true };
   if (process.platform !== 'win32') {
     return spawn(cmd[0], [...cmd.slice(1), ...args], { ...options, detached: true });
   }
@@ -851,7 +813,7 @@ function spawnQuota(cmd, args, stdin = 'ignore', env = {}) {
   }
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_QUOTA],
-    { ...options, env: { ...options.env, HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
+    { ...options, env: { ...process.env, HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
 }
 
 function watchQuota(child, timeout, closed) {
@@ -883,11 +845,9 @@ function watchQuota(child, timeout, closed) {
 
 // Codex app-server uses newline-delimited JSON over stdio. Ask only for
 // account information and quota. The CLI owns its login and any token refresh.
-// `whose`: only whose the login is, without the quota (which asks the network): the environment to
-// ask it in. → then { acct }, its account's digest, null for a login without one
-function codexRequest(cmd, fixedTime, whose = null) {
+function codexRequest(cmd, fixedTime) {
   return new Promise(resolve => {
-    const child = spawnQuota(cmd, ['-s', 'read-only', '-a', 'never', 'app-server'], 'pipe', whose ?? {});
+    const child = spawnQuota(cmd, ['-s', 'read-only', '-a', 'never', 'app-server'], 'pipe');
     if (!child) return resolve(null);
     let reply;
     const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply : null));
@@ -918,12 +878,6 @@ function codexRequest(cmd, fixedTime, whose = null) {
           send('account/read', { refreshToken: false }, ++expected);
         } else if (expected === 2) {
           const account = msg.result.account;
-          if (whose) {
-            // An older Codex gives no account id: no account.
-            const id = account?.type === 'chatgpt' ? msg.result.workspaceRouting?.chatgptAccountId : null;
-            reply = { acct: typeof id === 'string' && id.trim() ? accountDigest('codex', id) : null };
-            return child.stdin.end();
-          }
           if (account?.type !== 'chatgpt') {
             reply = account === null || account?.type ? { codexSignedOut: true } : null;
             return child.stdin.end();
@@ -1221,8 +1175,8 @@ function keepAgy(file, transcripts, meta) {
 //     are fetched (`docker exec tar`); if exec fails there, the whole folder is copied again;
 //   - without state, everything is copied on every run.
 // Every docker child has a timeout and is killed after it.
-// A container's Codex has a sign-in of its own. Its auth.json is never opened or copied: while the
-// container runs, `stat` there says whether it changed, and the container's own Codex whose it is.
+// A container's Codex has a sign-in of its own: its auth.json is read the same way (containerLogin()),
+// with no program of the container run for it.
 
 const CACHE_FMT = 2; // bump when what is kept per file changes (2: session_meta keeps model_provider)
 const AIC = '/home/vscode/.aic-sessions/tool-homes';
@@ -1406,33 +1360,44 @@ async function fetchFiles(id, dir, rels, agent, timeout) {
   return files;
 }
 
-// Whose the Codex sign-in beside a running container's sessions (`dir`) is: askedLogin(). Codex runs
-// as the sign-in's owner, so that it leaves no file of another user there.
-async function containerLogin(id, dir, asked, now, timeout) {
-  const codexHome = path.posix.dirname(dir);
-  let owner = null;
-  const look = async () => {
-    // %Z is whole seconds, so the account counts from the next one on. %z has the fraction: a new
-    // sign-in in the same second can have the size and the (reused) inode of the one before.
-    const r = await dockerRun(['exec', '-w', '/', id, 'stat', '-L', '-c', '%u:%g %Z %s %i %z', `${codexHome}/auth.json`], timeout);
-    const m = !r.fail && r.code === 0 && /^(\d+:\d+) (\d+) (\d+) (\d+) (.+)$/.exec(r.out.toString('utf8').trim());
-    if (!m) return null;
-    owner = m[1];
-    return [(Number(m[2]) + 1) * 1000, Number(m[3]), Number(m[4]), m[5]];
-  };
-  return askedLogin(await look(), asked, now,
-    () => codexRequest([...dockerCommand(), 'exec', '-i', '-w', '/', '-u', owner, '-e', `CODEX_HOME=${codexHome}`, id, 'codex'], null, {}), look);
+const LOGIN_BYTES = 1 << 20; // an auth.json is a few KB; what a container links there may be anything
+
+// Whose the Codex sign-in beside a container's sessions (`dir`) is, running or not, and since when
+// (`at`: the copy has the file's mtime alone, in whole seconds, so the account counts from the next).
+// Of the file only the account's digest leaves this function (codexAcctOf()).
+// → { acct, at }, null without an account, or undefined when docker couldn't tell
+async function containerLogin(id, dir, timeout) {
+  let login = null, bytes = 0;
+  const tar = new TarReader((name, size, mtime, content) => {
+    let doc;
+    try { doc = JSON.parse(content.toString('utf8')); } catch { return; } // its message would quote the file
+    const acct = codexAcctOf(doc);
+    login = acct && { acct, at: (mtime + 1) * 1000 };
+  });
+  const r = await dockerRun(['cp', '-L', `${id}:${path.posix.dirname(dir)}/auth.json`, '-'], timeout, (d) => {
+    bytes += d.length;
+    if (bytes > LOGIN_BYTES) throw new Error('auth.json too large');
+    tar.push(d);
+  });
+  if (r.fail) return undefined;
+  return r.code === 0 ? login : /no such|could not find|not found/i.test(r.err) ? null : undefined;
 }
 
-// What is known of a container's Codex account (`old`) with a new answer (`asked`): { asked, acct,
-// since, until, unsure }. Its readings from `since` (loginSince(); null: all) `until` it was last
-// seen are the account's. As on the host, the history from before the first answer is the first
-// account's; without state (`kept` false) nothing says so, and it counts since the sign-in became
-// what it is.
-function boxLogin(old, asked, now, kept) {
-  if (!asked) return old;
-  if (!asked.acct) return { ...old, asked, unsure: old?.unsure ?? asked.from };
-  return { asked, acct: asked.acct, since: kept ? loginSince(old ?? {}, asked) : asked.from[0], until: now };
+// What is known of a container's Codex account (`old`) with what its sign-in says now (`login`):
+// { acct, since, until, gap }. Its readings from `since` (null: all) to `until`, the last time it was
+// seen signed in, are the account's. As on the host, the history from before the first look is the
+// first account's; without state (`kept` false) nothing says so, and it counts since the sign-in
+// became what it is. Another account's count since its sign-in, and so do those of the same account
+// after a look that found none (`gap`): what was used in between may be another's. A sign-in file
+// older than the last look was put back by something that keeps its time: nothing says when, so only
+// what is used from now on counts.
+function boxLogin(old, login, now, until, kept) {
+  if (login === undefined) return old;
+  if (!login) return { ...old, gap: true };
+  const { acct, at } = login;
+  let since = kept ? old?.since ?? null : at;
+  if (old && (old.gap || old.acct !== acct)) since = at > (old.until ?? 0) ? at : now;
+  return { acct, since, until };
 }
 
 // Lists the transcripts under each candidate folder of a running container. → Map(dir -> Map(rel -> {size, mtime})) or null.
@@ -1490,10 +1455,20 @@ async function readContainer(info, stateDir, timeout, agents, now) {
   const held = cache ? (Array.isArray(cache.read) ? cache.read : ['claude', 'codex']) : [];
   const same = cache && !running && !cache.running && cache.finished === finished;
   out.read = [...new Set([...agents, ...held.filter(() => same)])].sort();
+  // Whose its Codex readings are, read after them: a login in between only leaves some out. An exited
+  // container is asked until it told once (`told`), and all it held by then is seen: up to its end.
+  const signIn = async () => {
+    if (!agents.includes('codex') || !out.roots.codex) return;
+    const login = await containerLogin(id, out.roots.codex, timeout);
+    const until = running ? now : Math.max(now, Date.parse(finished) || 0);
+    out.login = boxLogin(out.login, login, now, until, !!cfile);
+    out.told = login !== undefined;
+  };
 
   if (cache && !running && cache.finished === finished && !cache.running && agents.every((a) => held.includes(a))) {
     out.roots = cache.roots; out.files = cache.files; out.via = 'cache';
-    return { out, cfile, write: false };
+    if (!cache.told) await signIn();
+    return { out, cfile, write: !!out.told, finished, running };
   }
 
   let listed = null;
@@ -1542,9 +1517,7 @@ async function readContainer(info, stateDir, timeout, agents, now) {
   }
   // Another folder has another sign-in: what was known is of the one before.
   if (cache && cache.roots.codex !== out.roots.codex) out.login = undefined;
-  if (running && agents.includes('codex') && out.roots.codex) {
-    out.login = boxLogin(out.login, await containerLogin(id, out.roots.codex, out.login?.asked, now, timeout), now, !!cfile);
-  }
+  await signIn();
   return { out, cfile, write: !!cfile, finished, running };
 }
 
@@ -1587,7 +1560,7 @@ async function readContainers(stateDir, timeout, agents, now) {
     if (r.write) {
       try {
         fs.mkdirSync(path.dirname(r.cfile), { recursive: true });
-        writeAtomic(r.cfile, { fmt: CACHE_FMT, id: r.info.Id, finished: r.finished, running: r.running, roots: r.out.roots, files: r.out.files, read: r.out.read, login: r.out.login });
+        writeAtomic(r.cfile, { fmt: CACHE_FMT, id: r.info.Id, finished: r.finished, running: r.running, roots: r.out.roots, files: r.out.files, read: r.out.read, login: r.out.login, told: r.out.told });
       } catch (e) { process.stderr.write(`collect: container cache not kept: ${e.message}\n`); }
     }
   }
@@ -3144,11 +3117,9 @@ function claudeStep(prev, obs) {
   return out(trail[trail.length - 1][1]);
 }
 
-// Which readings are of the account `acct`: a dev container's by the account it named then, a host
-// transcript's by its time, since the switch to it (`since`) and before a sign-in nobody could name
-// (`unsure`).
-const codexOwn = (acct, since, unsure) => (x) => (x.acct ? x.acct === acct
-  : x.host && x.ts >= (since ?? -Infinity) && x.ts < (unsure?.[0] ?? Infinity));
+// Which readings are of the account `acct`: a dev container's by the account it was signed in to
+// then, a host transcript's by its time, since the switch to it (`since`).
+const codexOwn = (acct, since) => (x) => (x.acct ? x.acct === acct : x.host && x.ts >= (since ?? -Infinity));
 
 // Codex's limits of its transcripts' readings (`readings`: { ts, rl, host, acct }). The newest is
 // the reading; every reading of the weekly window, grouped by its reset (codexWindows), is that
@@ -3433,7 +3404,7 @@ function extraWeeks(l, agy, quotas, now) {
 
 const limitsState = (l) => ({
   v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {},
-  codexAcct: l.codexAcct, codexSince: l.codexSince, codexAsked: l.codexAsked, codexUnsure: l.codexUnsure, codexWeeks: l.codexWeeks ?? {},
+  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {},
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });
 
@@ -3835,8 +3806,9 @@ const historyId = h => createHash('sha256').update(JSON.stringify(h)).digest('he
 const hasDetails = r => r.origin !== undefined || r.parts || r.shared || r.pending || r.observedAt;
 
 // Merges settled days into history and returns rows and sessions to show, and the Codex reading
-// (`codex`, of its account: codexAccount(); `codexNow`: codexLogin() of `home`, null with Codex off).
-function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, home, codexNow) {
+// (`codex`, of its account: codexAccount(); `codexHome`: the home whose login is read, null with
+// Codex off).
+function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, codexHome) {
   const settled = dayShift(res.today, -SETTLED_DAYS);
   const daily = new Map();
   for (const r of res.splitRows) {
@@ -3901,10 +3873,11 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, h
 
     const lfile = path.join(stateDir, 'limits.json');
     const l = readState(lfile, () => ({ v: STATE_V, claudeWeeks: {}, codexWeeks: {} }));
-    const login = settledLogin(l, home, codexNow);
+    // Read under the lock: a login read before it could undo a newer poll's switch.
+    const login = codexHome ? codexLogin(codexHome) : null;
     let lchanged = codexAccount(l, login);
     // Readings from before the switch are the account's before, but a container's own by name.
-    const own = codexOwn(l.codexAcct, l.codexSince, l.codexUnsure);
+    const own = codexOwn(l.codexAcct, l.codexSince);
     const since = res.codexReadings.filter((x) => own(x) || x.ts >= (l.codexSince ?? -Infinity));
     if (since.length < res.codexReadings.length) {
       Object.assign(res, codexResult(since, now), { codexReadings: since });
@@ -3912,7 +3885,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, h
     }
     const xweeks = l.codexWeeks && typeof l.codexWeeks === 'object' ? l.codexWeeks : {};
     // The weeks kept are the recorded account's: a dev container's readings join them only when its
-    // Codex named that account.
+    // sign-in was that account's.
     const mine = l.codexAcct !== undefined && res.codexReadings.some((x) => !own(x))
       ? codexResult(res.codexReadings.filter(own), now) : res;
     const named = l.codexAcct !== undefined && !!res.codexNewest && own(res.codexNewest);
@@ -3929,7 +3902,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, h
     if (codex) {
       if (codex.week && xnow) Object.assign(codex.week, xnow);
       codex.weeks = earlierCodexWeeks(shown, xkey);
-      if (login?.acct && named) codex.acct = login.acct;
+      if (login && named) codex.acct = login.acct;
     }
     let key = null;
     if (limits) {
@@ -4040,27 +4013,24 @@ async function main(argv) {
   const cacheAt = readCache ? opt.now ?? Date.now() : undefined;
   const cpCache = readCache ? readCopilotCache(copilotCacheFile(home, !customHome)) : [];
   const online = { ...codexCheck, ...(freshCopilot && { copilotOnline: freshCopilot }) };
-  // The host's Codex login; Codex is asked only when its sign-in isn't the one last asked about.
-  const codexWhose = async () => (on('codex')
-    ? codexLogin(home, customHome, stateDir && readJson(path.join(stateDir, 'limits.json'))?.codexAsked, now) : null);
   if (opt.limits || opt.agyLimits) {
     const limits = on('claude') && !opt.agyLimits ? claudeLimits(home) : null;
     // The widget reads Codex's session file itself: `codexLogin` tells it whose a reading is
     // (codexFrom()), and a switch is recorded here too, as soon as the widget polls.
-    let login = opt.agyLimits ? null : await codexWhose();
+    let login = on('codex') && !opt.agyLimits ? codexLogin(home) : null;
     let from = login ? codexFrom(null, login) : null;
     if (stateDir && (limits || agyLim || login || (quotaDir && exists(quotaDir)))) {
       try {
         fs.mkdirSync(stateDir, { recursive: true });
         withLock(stateDir, () => {
           const { quotas = [], quotasAt = now } = localQuotas();
+          if (login) login = codexLogin(home); // under the lock: see history()
           if (!limits && !agyLim && !quotas.length && !login) return;
           const lfile = path.join(stateDir, 'limits.json');
           const l = readState(lfile, () => ({ v: STATE_V, claudeWeeks: {}, codexWeeks: {} }));
-          login = settledLogin(l, home, login);
           const claude = limits && claudeWeek(l, limits);
           const switched = codexAccount(l, login);
-          if (login?.acct) from = codexFrom(l, login);
+          if (login) from = codexFrom(l, login);
           if (extraWeeks(l, agyLim, quotas, quotasAt) || claude?.changed || switched || (limits && claude.key !== null && !exists(lfile))) {
             writeAtomic(lfile, limitsState(l));
           }
@@ -4071,7 +4041,7 @@ async function main(argv) {
     }
     if (limits) delete limits.obs;
     const readings = opt.agyLimits ? { agy: agyLim } : { claude: limits, copilot: copilotReading(cpCache, now, stateDir), ...online };
-    process.stdout.write(JSON.stringify({ v: V, at: now, cacheAt, limits: readings, ...(login?.acct && { codexLogin: { acct: login.acct, since: from } }), ...localQuotas() }, null, opt.pretty ? 1 : 0) + '\n');
+    process.stdout.write(JSON.stringify({ v: V, at: now, cacheAt, limits: readings, ...(login && { codexLogin: { acct: login.acct, since: from } }), ...localQuotas() }, null, opt.pretty ? 1 : 0) + '\n');
     return;
   }
 
@@ -4118,10 +4088,9 @@ async function main(argv) {
     cpCache, openCode?.sessions, agy?.transcripts);
   const limits = on('claude') ? claudeLimits(home) : null;
   let codex = res.codexLimits;
-  const login = await codexWhose();
   if (codex) {
     // Without state, no switch is recorded: since auth.json became the login's (history() names it otherwise).
-    const alone = !stateDir && login?.acct ? login : null;
+    const alone = !stateDir && on('codex') ? codexLogin(home) : null;
     // The login's week holds no other account's readings: see history().
     const own = alone && codexOwn(alone.acct, null);
     if (alone && own(res.codexNewest) && !res.codexReadings.every(own)) {
@@ -4146,7 +4115,7 @@ async function main(argv) {
   let sessions = res.sessions;
   let seen = res.seen;
   if (stateDir) {
-    try { ({ rows, sessions, codex } = history(stateDir, res, limits, codex, now, copilot, agyLim, localQuotas, home, login)); } catch (e) {
+    try { ({ rows, sessions, codex } = history(stateDir, res, limits, codex, now, copilot, agyLim, localQuotas, on('codex') ? home : null)); } catch (e) {
       process.stderr.write(`collect: history not kept: ${e.message}\n`);
     }
     if (copilot && copilot.at === null && !copilot.months.length) copilot = null;
