@@ -128,7 +128,9 @@ if (cmd === 'exec') {
     const f = fsOf(c, rest[rest.length - 1]);
     if (!fs.existsSync(f)) die("stat: cannot statx '" + rest[rest.length - 1] + "': No such file or directory");
     const st = fs.statSync(f);
-    process.stdout.write('1000:1000 ' + Math.floor(st.ctimeMs / 1000) + ' ' + st.size + ' ' + st.ino + '\\n');
+    // One inode for every file, as Linux reuses a removed file's. %z only when asked for.
+    process.stdout.write('1000:1000 ' + Math.floor(st.ctimeMs / 1000) + ' ' + st.size + ' 7'
+      + (rest.some((x) => x.includes('%z')) ? ' ' + new Date(st.ctimeMs).toISOString() : '') + '\\n');
     process.exit(0);
   }
   if (rest[0] === 'codex' && !c.nocodex) {

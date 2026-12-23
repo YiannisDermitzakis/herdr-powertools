@@ -1389,11 +1389,13 @@ async function containerLogin(id, dir, asked, now, timeout) {
   const codexHome = path.posix.dirname(dir);
   let owner = null;
   const look = async () => {
-    const r = await dockerRun(['exec', '-w', '/', id, 'stat', '-L', '-c', '%u:%g %Z %s %i', `${codexHome}/auth.json`], timeout);
-    const m = !r.fail && r.code === 0 && /^(\d+:\d+) (\d+) (\d+) (\d+)\s*$/.exec(r.out.toString('utf8'));
+    // %Z is whole seconds, so the account counts from the next one on. %z has the fraction: a new
+    // sign-in in the same second can have the size and the (reused) inode of the one before.
+    const r = await dockerRun(['exec', '-w', '/', id, 'stat', '-L', '-c', '%u:%g %Z %s %i %z', `${codexHome}/auth.json`], timeout);
+    const m = !r.fail && r.code === 0 && /^(\d+:\d+) (\d+) (\d+) (\d+) (.+)$/.exec(r.out.toString('utf8').trim());
     if (!m) return null;
     owner = m[1];
-    return [(Number(m[2]) + 1) * 1000, Number(m[3]), Number(m[4])]; // whole seconds: from the next one on
+    return [(Number(m[2]) + 1) * 1000, Number(m[3]), Number(m[4]), m[5]];
   };
   return askedLogin(await look(), asked, now,
     () => codexRequest([...dockerCommand(), 'exec', '-i', '-w', '/', '-u', owner, '-e', `CODEX_HOME=${codexHome}`, id, 'codex'], null, {}), look);
