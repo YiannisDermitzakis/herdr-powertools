@@ -158,13 +158,15 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (method === 'account/read' && params.refreshToken === false) {
     fs.appendFileSync(at('fake-asked'), 'x');
     const account = JSON.parse(fs.readFileSync(at('fake-account'), 'utf8'));
+    if (account === false) process.exit(1);
     result = account ? { account: { type: 'chatgpt' }, workspaceRouting: { chatgptAccountId: account } } : { account: { type: 'apiKey' } };
   } else if (method !== 'initialize') process.exit(3);
   console.log(JSON.stringify({ id, result }));
 });
 `, { mode: 0o755 });
-// Signs a Codex folder in to `account` (null: an API key). auth.json is a trap: the account in it is
-// another, and it can't be opened (but on Windows), so whoever reads it names the wrong one or none.
+// Signs a Codex folder in to `account` (null: an API key; false: Codex can't say). auth.json is a
+// trap: the account in it is another, and it can't be opened (but on Windows), so whoever reads it
+// names the wrong one or none.
 // → when auth.json became it
 function signCodex(dir, account) {
   const auth = path.join(dir, 'auth.json');
@@ -1495,6 +1497,52 @@ test('limits.codex: a dev container signed in to the host\'s account shares its 
   const own = Math.ceil(signCodex(c.box, 'made-up-1')) - c.at + 2000;
   c.h.rollout('box-own', 20, c.at + own, c.days);
   assert.deepEqual(c.codex(own + 60_000), [20, true, [40]]);
+  // The same account again after a sign-in its Codex couldn't name: what was used then is left out.
+  const e = setup('made-up-1');
+  assert.deepEqual(e.codex(1), [10, true, [90]]);
+  const lost = Math.ceil(signCodex(e.box, false)) - e.at + 1500;
+  e.h.rollout('box-lost', 80, e.at + lost, e.days);
+  e.codex(lost + 60_000);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  const back = Math.ceil(signCodex(e.box, 'made-up-1')) - e.at + 1500;
+  e.h.rollout('box-back', 25, e.at + back, e.days);
+  assert.deepEqual(e.codex(back + 60_000), [25, true, [90]]);
+  assert.equal(Object.values(e.h.saved().codexWeeks).flat().some(([, pct]) => pct === 80), false);
+  // Its CODEX_HOME appears later, with sessions and no sign-in: the folder before said nothing of it.
+  const g = setup('made-up-1', { env: ['CODEX_HOME=/cfg'] });
+  assert.deepEqual(g.codex(60_000), [10, true, [90]]);
+  g.h.rollout('cfg', 95, g.at - 4 * DAY, path.join(g.docker, cid, 'fs', 'cfg/sessions/2026/12/20'), 1);
+  assert.deepEqual(g.codex(120_000), [10, true, [90]]);
+});
+
+test('limits.codex: readings since a host sign-in nobody could name are never the account\'s', (t) => {
+  const h = codexSwitchHome(t), dir = path.join(h.home, '.codex');
+  const codex = (at) => {
+    const c = run(h.home, ['--state', h.state, '--no-devcontainers', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).limits.codex;
+    return [c.week.pct, c.acct];
+  };
+  const kept = () => Object.values(h.saved().codexWeeks).flat().map(([, pct]) => pct);
+  const one = h.signIn('made-up-1');
+  h.rollout('a', 40, one - 60_000);
+  assert.deepEqual(codex(one + 1000), [40, h.digest('made-up-1')]);
+  // Codex can't say whose the next sign-in is: its reading shows, for no account, and isn't kept.
+  const lost = h.signIn(false);
+  h.rollout('b', 70, Math.ceil(lost) + 5);
+  assert.deepEqual(codex(lost + 1000), [70, undefined]);
+  assert.deepEqual(kept(), [40]);
+  // Signed in to the first account again: its history goes on, without what was used in between.
+  const back = h.signIn('made-up-1');
+  h.rollout('c', 45, Math.ceil(back) + 5);
+  assert.deepEqual(codex(back + 1000), [45, h.digest('made-up-1')]);
+  assert.equal(kept().includes(70), false);
+  // No answer once, for a token refresh: the same sign-in named later was the account's all along.
+  const refresh = h.signIn(false);
+  h.rollout('d', 50, Math.ceil(refresh) + 5);
+  assert.deepEqual(codex(refresh + 1000), [50, undefined]);
+  put(path.join(dir, 'fake-account'), JSON.stringify('made-up-1'));
+  assert.deepEqual(codex(refresh + 11 * 60_000), [50, h.digest('made-up-1')]);
+  assert.ok(kept().includes(50));
+  assert.equal(h.saved().codexSince, back);
 });
 
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
