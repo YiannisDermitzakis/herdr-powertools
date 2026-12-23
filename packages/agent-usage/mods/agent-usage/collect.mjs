@@ -3436,8 +3436,25 @@ function priorWeeks(weeks, key, now) {
   return earlierWeeks(weeks, key).filter(w => w.resets <= now);
 }
 
+// A source gives the reset of one week a little differently each time (omp keeps Anthropic's
+// fraction of a second, Codex's moves by seconds): resets as close as in Codex's own history are
+// one week, under the earliest. Weeks saved apart before are joined (`weeks` and `samples`, by
+// reset, changed in place).
+function joinSplitWeeks(weeks, samples) {
+  let kept = null;
+  for (const k of Object.keys(weeks).sort((a, b) => Number(a) - Number(b))) {
+    if (kept === null || Number(k) - Number(kept) > CODEX_JITTER_MS) { kept = k; continue; }
+    weeks[kept] = codexTrail([...pairs(weeks[kept]), ...pairs(weeks[k])]).trail;
+    if (samples[k]) samples[kept] = [...pairs(samples[kept]), ...pairs(samples[k])];
+    delete weeks[k];
+    delete samples[k];
+  }
+}
+
 function sampledWeek(weeks, samples, reading, now) {
-  const key = reading.week ? String(reading.week.resets) : null;
+  joinSplitWeeks(weeks, samples);
+  const resets = reading.week?.resets;
+  const key = reading.week ? Object.keys(weeks).find((k) => Math.abs(Number(k) - resets) <= CODEX_JITTER_MS) ?? String(resets) : null;
   if (key) {
     const saved = sampledTrail(weeks[key], samples[key], reading, now);
     weeks[key] = saved.trail;

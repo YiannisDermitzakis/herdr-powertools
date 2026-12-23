@@ -247,6 +247,39 @@ test('a week\'s trail is omp\'s record of that account\'s current window only, a
   assert.deepEqual(again.doc.quotas.find((q) => q.acct === claude1).week.trail, [...window, [now + 20 * minute, 25]]);
 });
 
+test('a week whose reset time moves a little between readings is one week, also when it was saved apart', t => {
+  const { run, state } = fixture(t);
+  const file = path.join(state, 'limits.json');
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const [provider, id, limitId, label, slug, acct, step] of [
+    ['anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', 'claude', claude1, 37], // milliseconds
+    ['openai-codex', 'made-up-codex-1', 'openai-codex:primary', '7 days', 'codex', codex1, 1000], // seconds
+  ]) {
+    const key = `omp:${slug}:${acct.slice(0, 12)}`;
+    const poll = (at, pct, resets) => {
+      const { doc } = run(at, ['--limits', '--omp-quotas'], { history: { entries: [entry(provider, id, limitId, label, at, pct / 100, resets)] } });
+      return doc.quotas.find((q) => q.acct === acct);
+    };
+    const first = now + day, second = first + WEEK_MS;
+    poll(now, 60, first);
+    // More readings than weeks are kept, each with a reset of its own around the same moment.
+    for (let i = 0; i < 14; i++) {
+      const q = poll(first + hour + i * 6 * minute, 10 + i, second + (i % 2 ? i : -i) * step);
+      assert.deepEqual([q.week.pct, q.weeks], [10 + i, [{ resets: first, peak: 60 }]]);
+    }
+    assert.equal(Object.keys(saved().quotaHistory[key].weeks).length, 2);
+    // The next week: one bar for each week before it.
+    const next = poll(second + hour, 5, second + WEEK_MS);
+    assert.deepEqual(next.weeks.map((w) => w.peak), [23, 60]);
+    // Saved apart by a build before this one: joined, with the higher peak.
+    const l = saved(), e = l.quotaHistory[key];
+    e.weeks[String(first + step)] = [[now + hour, 64]];
+    e.weeks[String(first + 2 * step)] = [[now + 2 * hour, 61]];
+    fs.writeFileSync(file, JSON.stringify(l));
+    assert.deepEqual(poll(second + 2 * hour, 6, second + WEEK_MS + step).weeks.map((w) => w.peak), [23, 64]);
+  }
+});
+
 test('values a quota file would refuse are left out, never the rest of the reading', t => {
   const { run, files, read } = fixture(t);
   const bad = { reports: [

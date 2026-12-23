@@ -38,6 +38,14 @@ test("source, account and provider are separate until explicitly linked", () => 
   assert.equal(subscriptionReadings({ claude }, [pi], { ...prefs, hidden: { claude: true } }, now).length, 0);
 });
 
+test("sources of one subscription share an earlier week when their resets differ a little, with the higher peak", () => {
+  const before = resets - WEEK_MS;
+  const linked = weeks => subscriptionReadings({ claude }, [{ ...pi, weeks }], prefs, now)[0].weeks;
+  assert.deepEqual(linked([{ resets: before + 185, peak: 80 }]), claude.weeks);
+  assert.deepEqual(linked([{ resets: before - 1000, peak: 90 }, { resets: before - WEEK_MS + 7, peak: 30 }]),
+    [{ resets: before - 1000, peak: 90 }, { resets: before - WEEK_MS + 7, peak: 30 }]);
+});
+
 test("same-provider files can link without a native agent, keeping the live reading over an expired one", () => {
   const alt = { ...pi, source: "other", at: now - 100, week: { pct: 100, resets: now } };
   const links = { [quotaId(alt)]: id };

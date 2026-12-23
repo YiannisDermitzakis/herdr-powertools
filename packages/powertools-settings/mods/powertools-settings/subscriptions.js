@@ -365,12 +365,15 @@ export function subscriptionReadings(native, quotas = [], prefs = {}, now = Date
     const selected = select(now);
     if (!selected) continue;
     // Past peaks belong to windows. Linking a new source must not drop earlier
-    // weeks from the previous source, nor count the same week twice.
-    const earlier = new Map();
+    // weeks from the previous source, nor count the same week twice: each
+    // source gives its reset a little differently.
+    const earlier = [];
     for (const r of rows) for (const w of r.weeks ?? []) {
-      if (!earlier.has(w.resets) || earlier.get(w.resets).peak < w.peak) earlier.set(w.resets, w);
+      const i = earlier.findIndex(x => sameWindow(x, w));
+      if (i < 0) earlier.push(w);
+      else if (earlier[i].peak < w.peak) earlier[i] = w;
     }
-    const reading = { id, name, ...selected, weeks: [...earlier.values()] };
+    const reading = { id, name, ...selected, weeks: earlier };
     // Prepare alternate choices during collection, never build a chart in render().
     // Only the chosen window expiring can change a choice between collections.
     if (withFallbacks && rows.length > 1) {
