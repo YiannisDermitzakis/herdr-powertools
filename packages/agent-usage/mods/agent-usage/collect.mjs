@@ -1117,6 +1117,7 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   if (!got) return;
   const trails = ompTrails(doc, clock());
   withLock(dir, () => {
+    if (!Number.isFinite(readJson(marker)?.[mode])) return; // turned off meanwhile (ompOff())
     const published = path.join(dir, '.omp-published'), at = readJson(published)?.at;
     if (at > now && at <= clock()) return;
     writeAtomic(published, { at: now });
@@ -1125,15 +1126,12 @@ async function ompQuotas(dir, home, customHome, network, clock) {
 }
 
 // omp's limits turned off: its files go, so a row only omp fills goes too. The mark of the last run
-// goes with them, so omp is read at once when they are turned on again, and a run still under way
-// publishes nothing.
-function ompOff(dir, clock) {
+// goes with them, so omp is read at once when they are turned on again, and a run still under way,
+// which finds its mark gone, publishes nothing.
+function ompOff(dir) {
   const ours = () => fs.readdirSync(dir).filter((name) => name === '.omp-checked' || OMP_FILE.test(name));
   if (!exists(dir) || !ours().length) return;
-  withLock(dir, () => {
-    writeAtomic(path.join(dir, '.omp-published'), { at: clock() });
-    for (const name of ours()) fs.rmSync(path.join(dir, name), { force: true });
-  });
+  withLock(dir, () => { for (const name of ours()) fs.rmSync(path.join(dir, name), { force: true }); });
 }
 
 // Writes the files of what a run read (`got`), and removes those of accounts it didn't name.
@@ -4195,8 +4193,8 @@ async function main(argv) {
     on('agy') && opt.agyQuotaNetwork && !opt.limits ? agyLimits(home, now, customHome) : null,
     on('copilot') && opt.copilotQuotaNetwork && !opt.agyLimits ? refreshCopilotQuota(home, customHome, opt.now) : null,
     on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshCodexQuota(home, customHome, opt.now) : null,
-    quotaDir && (opt.ompQuotas || opt.ompOff) && (async (clock) => (opt.ompQuotas
-      ? ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, clock) : ompOff(quotaDir, clock)))(() => opt.now ?? Date.now()).catch((e) => {
+    quotaDir && (opt.ompQuotas || opt.ompOff) && (async () => (opt.ompQuotas
+      ? ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, () => opt.now ?? Date.now()) : ompOff(quotaDir)))().catch((e) => {
       process.stderr.write(`collect: omp limits not ${opt.ompQuotas ? 'kept' : 'removed'}: ${e.message}\n`);
     }),
   ]);

@@ -357,25 +357,24 @@ test('a week nothing was used in yet is kept only while it is the current one: i
 
 test('turned off, omp\'s files go and no other, a run under way brings none back, and turned on it is read at once', async t => {
   const { home, dir, run, start, files } = fixture(t);
-  // On the real clock: a run under way is told from a later one by when each started.
-  const real = Date.now(), pi = 'pi-claude.json', both = [omp('claude', claude1), pi];
-  const record = { history: { entries: [entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', real - hour, 0.3, real + day)] } };
-  const on = () => run(null, ['--limits', '--omp-quotas'], record), off = (...flags) => run(null, [...flags, '--no-omp-quotas']);
+  // All at one time: what was turned off isn't told by the clock.
+  const pi = 'pi-claude.json', all = [omp('claude', claude2), omp('codex', codex1), pi].sort();
+  const on = () => run(now, ['--limits', '--omp-quotas']), off = (...flags) => run(now, [...flags, '--no-omp-quotas']);
   assert.deepEqual(off('--limits').calls, []);
   assert.equal(fs.existsSync(dir), false);
   on();
-  fs.writeFileSync(path.join(dir, pi), JSON.stringify({ v: 1, source: 'pi', provider: 'claude', at: real, week: { pct: 7, resets: real + day } }));
-  assert.deepEqual(files(), both);
+  fs.writeFileSync(path.join(dir, pi), JSON.stringify({ v: 1, source: 'pi', provider: 'claude', at: now, week: { pct: 7, resets: now + day } }));
+  assert.deepEqual(files(), all);
   const gone = off('--limits');
   assert.deepEqual([gone.calls, gone.doc.quotas.map((q) => q.source), files()], [[], ['pi'], [pi]]);
   const hold = path.join(home, 'answer');
-  const late = start(null, ['--limits', '--omp-quotas'], { ...record, hold });
+  const late = start(now, ['--limits', '--omp-quotas'], { hold });
   await until(() => late.calls() === 1);
   off('--limits');
   fs.writeFileSync(hold, '');
   await late.done;
   assert.deepEqual(files(), [pi]);
-  assert.deepEqual([on().calls, files()], [[HISTORY], both]);
+  assert.deepEqual([on().calls, files()], [[HISTORY], all]);
   off(); // the full collection removes them too
   assert.deepEqual(files(), [pi]);
 });
