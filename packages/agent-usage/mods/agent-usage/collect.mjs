@@ -705,7 +705,7 @@ function codexLogin(home) {
 // The account the Codex history in limits.json is of (`codexAcct`), and since when (`codexSince`).
 // A host login of another account is a switch: the weeks start over, and a transcript reading from
 // before the time auth.json became the new login's is the account's before, never this one's
-// (codexResult() leaves it out). The switch's time is kept: a token refresh moves auth.json later
+// (history() leaves it out). The switch's time is kept: a token refresh moves auth.json later
 // but keeps the account, and changes nothing. History kept before accounts were recorded is the
 // first account's (no `codexSince`). → whether `l` changed
 function codexAccount(l, login) {
