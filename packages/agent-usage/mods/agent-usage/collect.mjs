@@ -1066,19 +1066,32 @@ function ompFile(r, trail) {
 
 // Throttled by quotas/.omp-checked (each mode's last run, { history, network }), written before
 // omp starts so collectors that overlap don't both run it; a dotfile, which readQuotas() skips.
-// After a run that read omp, the files of accounts it no longer reports (signed out) go; a failed
-// run deletes nothing. `clock`: the time now, read again after each command, since a live report
-// is fetched while omp runs.
+// quotas/.omp-published says when the run whose files these are started: one that started before it
+// and ends after it changes nothing. Both under the folder's own lock, never held while omp runs.
+// After a run that read omp, the files of accounts it no longer reports go; a failed run deletes
+// nothing. The live report leaves out an account that signed out. The record names it until its
+// snapshots are over 8 days old, so with recorded readings alone its file stays that long.
+// `clock`: the time now, read again after each command, since a live report is fetched while omp runs.
 async function ompQuotas(dir, home, customHome, network, clock) {
   const cmd = quotaCommand('omp', home, customHome);
   if (!cmd) return;
   const marker = path.join(dir, '.omp-checked');
   const mode = network ? 'network' : 'history';
-  const now = clock(), saved = readJson(marker), checked = {};
-  for (const m of ['history', 'network']) if (Number.isFinite(saved?.[m]) && saved[m] <= now) checked[m] = saved[m];
-  if (now - checked[mode] < OMP_EVERY) return;
+  const now = clock();
+  const last = () => {
+    const saved = readJson(marker), checked = {};
+    for (const m of ['history', 'network']) if (Number.isFinite(saved?.[m]) && saved[m] <= now) checked[m] = saved[m];
+    return checked;
+  };
+  if (now - last()[mode] < OMP_EVERY) return;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeAtomic(marker, { ...checked, [mode]: now });
+  const mine = withLock(dir, () => {
+    const checked = last(); // again: another collector may have taken this run meanwhile
+    if (now - checked[mode] < OMP_EVERY) return false;
+    writeAtomic(marker, { ...checked, [mode]: now });
+    return true;
+  });
+  if (!mine) return;
   const live = network ? await ompRun(cmd, ['usage', '--json']) : null;
   let got = ompLive(live, clock());
   // Live readings take their trail from the recorded ones too: one more bounded read, whose
@@ -1086,11 +1099,21 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   const doc = await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']);
   const past = ompHistory(doc, clock());
   // An account the live report names without a reading it can use takes its recorded one. An
-  // account it doesn't name is signed out: the record never brings it back.
+  // account it doesn't name is signed out: this run doesn't bring it back from the record.
   if (got && past) for (const k of got.seen) if (!got.readings.has(k) && past.readings.has(k)) got.readings.set(k, past.readings.get(k));
   got ??= past;
   if (!got) return;
   const trails = ompTrails(doc, clock());
+  withLock(dir, () => {
+    const published = path.join(dir, '.omp-published'), at = readJson(published)?.at;
+    if (at > now && at <= clock()) return;
+    writeAtomic(published, { at: now });
+    ompPublish(dir, got, trails, clock);
+  });
+}
+
+// Writes the files of what a run read (`got`), and removes those of accounts it didn't name.
+function ompPublish(dir, got, trails, clock) {
   const keep = new Set();
   for (const [k, r] of got.readings) {
     const file = ompFile(r, trails.get(k));

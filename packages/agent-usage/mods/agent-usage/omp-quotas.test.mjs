@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const collector = fileURLToPath(new URL('./collect.mjs', import.meta.url));
@@ -58,12 +58,13 @@ function fixture(t) {
   const state = path.join(home, 'history');
   const cli = path.join(home, 'fake omp.mjs'), log = path.join(home, 'calls');
   fs.writeFileSync(cli, `
-    import { appendFileSync } from 'node:fs';
-    const { live, history, log } = JSON.parse(process.env.FAKE_OMP);
+    import { appendFileSync, existsSync } from 'node:fs';
+    const { live, history, log, hold } = JSON.parse(process.env.FAKE_OMP);
     const args = process.argv.slice(2);
     appendFileSync(log, JSON.stringify(args) + '\\n');
     const doc = args.includes('--history') ? history : live;
     if (doc === 'fail') process.exit(1);
+    while (hold && !existsSync(hold)) await new Promise((r) => setTimeout(r, 10)); // answers late
     process.stdout.write(JSON.stringify(doc).replaceAll('"NOW"', Date.now()));
   `);
   // → { doc, calls }: the printed document and the omp commands this run started. `at` null: the
@@ -81,6 +82,17 @@ function fixture(t) {
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { doc: JSON.parse(r.stdout), calls };
   }
+  // A collector left running, with its own log of omp commands. → { calls(), done }
+  function start(at, args, fake = {}) {
+    const own = path.join(home, `calls-${Math.random()}`);
+    const p = spawn(process.execPath, [collector, '--home', home, ...(at === null ? [] : ['--now', String(at)]), '--state', state,
+      '--no-devcontainers', '--no-rg', ...args], { stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, HERDR_USAGE_OMP: JSON.stringify([process.execPath, cli]), FAKE_OMP: JSON.stringify({ live, history, ...fake, log: own }) } });
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    const done = new Promise((resolve) => p.on('close', (code) => { assert.deepEqual([code, err], [0, '']); resolve(); }));
+    return { calls: () => (fs.existsSync(own) ? fs.readFileSync(own, 'utf8').trim().split('\n').length : 0), done };
+  }
   const files = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => !n.startsWith('.')).sort() : []);
   const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
   // Nothing written anywhere under the home holds a raw account id or email.
@@ -89,7 +101,7 @@ function fixture(t) {
       e.isDirectory() ? walk(path.join(d, e.name)) : e.name === 'fake omp.mjs' || e.name === 'calls' ? [] : [path.join(d, e.name)]);
     for (const f of walk(home)) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), RAW, f);
   }
-  return { home, dir, state, run, files, read, private_ };
+  return { home, dir, state, run, start, files, read, private_ };
 }
 
 const LIVE = ['usage', '--json'];
@@ -190,6 +202,35 @@ test('omp runs at most every 5 minutes per mode, and only when asked, locally an
   fs.rmSync(path.join(dir, '.omp-checked'));
   assert.deepEqual(run(now + day, ['--limits', '--omp-quotas'], {}, { mock: false }).calls, []);
   assert.equal(fs.existsSync(path.join(dir, '.omp-checked')), false);
+});
+
+const until = async (ok) => { for (let i = 0; !ok(); i++) { assert.ok(i < 1000, 'waited too long'); await new Promise((r) => setTimeout(r, 10)); } };
+
+test('a collector that waited for the lock sees the run another one took meanwhile, of each mode', async t => {
+  const { dir, start } = fixture(t);
+  const lock = path.join(dir, '.lock'), marker = path.join(dir, '.omp-checked');
+  fs.mkdirSync(lock, { recursive: true });
+  const taken = start(now, ['--limits', '--omp-quotas']), other = start(now, ['--limits', '--omp-quotas', '--omp-quota-network']);
+  await new Promise((r) => setTimeout(r, 600)); // both are waiting
+  fs.writeFileSync(marker, JSON.stringify({ history: now - 1 }));
+  fs.rmdirSync(lock);
+  await Promise.all([taken.done, other.done]);
+  assert.deepEqual([taken.calls(), other.calls()], [0, 2]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), { history: now - 1, network: now });
+});
+
+test('a run that ends after a newer one neither brings back a signed-out account nor removes the new one', async t => {
+  const { home, run, start, files } = fixture(t);
+  const at = Date.now(), hold = path.join(home, 'answer');
+  const recorded = { entries: [entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', at - hour, 0.3, at + 2 * day)] };
+  const late = start(null, ['--limits', '--omp-quotas'], { history: recorded, hold });
+  await until(() => late.calls() === 1);
+  run(null, ['--limits', '--omp-quotas', '--omp-quota-network'], { history: recorded,
+    live: { reports: [{ provider: 'anthropic', fetchedAt: at, metadata: { accountId: 'made-up-claude-1' }, limits: [limit(WEEK_MS, at + 3 * day, 0.42)] }] } });
+  assert.deepEqual(files(), [omp('claude', claude1)]);
+  fs.writeFileSync(hold, '');
+  await late.done;
+  assert.deepEqual(files(), [omp('claude', claude1)]);
 });
 
 test('a signed-out account\'s file goes after a run that read omp, never after a failed one', t => {

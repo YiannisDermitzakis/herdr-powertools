@@ -44,6 +44,9 @@ test("sources of one subscription share an earlier week when their resets differ
   assert.deepEqual(linked([{ resets: before + 185, peak: 80 }]), claude.weeks);
   assert.deepEqual(linked([{ resets: before - 1000, peak: 90 }, { resets: before - WEEK_MS + 7, peak: 30 }]),
     [{ resets: before - 1000, peak: 90 }, { resets: before - WEEK_MS + 7, peak: 30 }]);
+  // A higher peak doesn't move the week it stands for: one 4 hours from the first stays its own.
+  assert.deepEqual(linked([{ resets: before + 2 * HOUR_MS, peak: 86 }, { resets: before + 4 * HOUR_MS, peak: 90 }]),
+    [{ resets: before + 2 * HOUR_MS, peak: 86 }, { resets: before + 4 * HOUR_MS, peak: 90 }]);
 });
 
 test("same-provider files can link without a native agent, keeping the live reading over an expired one", () => {
