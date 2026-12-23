@@ -441,9 +441,9 @@ test("omp's limits ride on the local limits step: on by default, online only by 
   assert.deepEqual(calls.splice(0), [["--limits --no-claude --no-codex --no-copilot --omp-quotas", 35_000]]);
   assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot --omp-quotas --omp-quota-network", 35_000]]);
   active = true;
-  // The online switch alone runs nothing: it only says how omp reads.
+  // The online switch alone reads nothing: it only says how omp reads. Off, omp's files go.
   state[OMP_QUOTAS] = false;
-  assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot", 20_000]]);
+  assert.deepEqual(await poll(), [["--limits --no-claude --no-codex --no-copilot --no-omp-quotas", 20_000]]);
   state[OMP_QUOTAS] = true;
   state["powertools.features"] = { agent_usage: false };
   assert.deepEqual(await poll(), []);

@@ -1293,7 +1293,8 @@ test("omp's switches: recorded limits on unless false, online only for literal t
   assert.equal(prefs({ [OMP_QUOTA_NETWORK]: "true" }).ompNetwork, false);
   assert.deepEqual(subscriptions.quotaFlags([], on), ["--omp-quotas"]);
   assert.deepEqual(subscriptions.quotaFlags([], network), ["--omp-quotas", "--omp-quota-network"]);
-  assert.deepEqual(subscriptions.quotaFlags([], prefs({ [OMP_QUOTAS]: false, [OMP_QUOTA_NETWORK]: true })), []);
+  assert.deepEqual(subscriptions.quotaFlags([], prefs({ [OMP_QUOTAS]: false, [OMP_QUOTA_NETWORK]: true })), ["--no-omp-quotas"]);
+  assert.deepEqual(subscriptions.quotaFlags([], prefs({ [OMP_QUOTAS]: false }), false), []);
   assert.deepEqual(subscriptions.quotaFlags([], network, false), []);
   const keys = [on, network, prefs({ [OMP_QUOTAS]: false })].map(p => subscriptions.collectionKey(["claude"], p));
   assert.equal(new Set(keys).size, 3);

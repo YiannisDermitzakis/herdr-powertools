@@ -438,7 +438,8 @@ export function collectionKey(agents, prefs) {
 }
 
 // omp writes quota files on this computer only: never on a connected machine (`local` false).
-export const ompFlags = prefs => prefs.ompQuotas ? ["--omp-quotas", ...(prefs.ompNetwork ? ["--omp-quota-network"] : [])] : [];
+// Turned off, the files it wrote go.
+export const ompFlags = prefs => prefs.ompQuotas ? ["--omp-quotas", ...(prefs.ompNetwork ? ["--omp-quota-network"] : [])] : ["--no-omp-quotas"];
 export function quotaFlags(agents, prefs, local = true) {
   return [
     ...(prefs.codexOnline && agents.includes("codex") ? ["--codex-quota-network"] : []),

@@ -348,7 +348,6 @@ export default class Glance {
     try {
       const flags = ["claude", "codex", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
       const prefs = quotaPrefs(shared);
-      const omp = ompFlags({ ...prefs, ompNetwork: prefs.ompNetwork && active });
       if (onlineCopilot && on("copilot") && quotaPrefs(shared).copilotOnline) {
         flags.push("--copilot-quota-network");
         finish = beginCheck(shared, setShared, "copilot");
@@ -357,8 +356,9 @@ export default class Glance {
         flags.push("--codex-quota-network");
         finishCodex = beginCodexCheck(shared, setShared);
       }
+      flags.push(...ompFlags({ ...prefs, ompNetwork: prefs.ompNetwork && active }));
       // omp is a child of the collector, bounded like the online checks.
-      const r = await runLocal(["--limits", ...flags, ...omp], onlineCopilot || onlineCodex || omp.length ? ONLINE_TIMEOUT : LIMITS_TIMEOUT);
+      const r = await runLocal(["--limits", ...flags], onlineCopilot || onlineCodex || prefs.ompQuotas ? ONLINE_TIMEOUT : LIMITS_TIMEOUT);
       if (r.code === 0) doc = JSON.parse(r.stdout);
     } catch {} finally {
       if (usageOn()) {

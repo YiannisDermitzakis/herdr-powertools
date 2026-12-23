@@ -58,19 +58,24 @@ function fixture(t) {
   const state = path.join(home, 'history');
   const cli = path.join(home, 'fake omp.mjs'), log = path.join(home, 'calls');
   fs.writeFileSync(cli, `
-    import { appendFileSync, existsSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     const { live, history, log, hold } = JSON.parse(process.env.FAKE_OMP);
     const args = process.argv.slice(2);
     appendFileSync(log, JSON.stringify(args) + '\\n');
     const doc = args.includes('--history') ? history : live;
     if (doc === 'fail') process.exit(1);
     while (hold && !existsSync(hold)) await new Promise((r) => setTimeout(r, 10)); // answers late
-    process.stdout.write(JSON.stringify(doc).replaceAll('"NOW"', Date.now()));
+    process.stdout.write(doc.file ? readFileSync(doc.file) : JSON.stringify(doc).replaceAll('"NOW"', Date.now()));
   `);
   // → { doc, calls }: the printed document and the omp commands this run started. `at` null: the
   // real clock, and "NOW" in a fake document is when omp answers.
   function run(at, args, fake = {}, { mock = true } = {}) {
     fs.writeFileSync(log, '');
+    if (fake.history?.file) { // a document too long for the environment
+      const file = path.join(home, 'calls');
+      fs.writeFileSync(file + '.json', JSON.stringify(fake.history.file));
+      fake = { ...fake, history: { file: file + '.json' } };
+    }
     const env = { ...process.env, FAKE_OMP: JSON.stringify({ live, history, log, ...fake }) };
     if (mock) env.HERDR_USAGE_OMP = JSON.stringify([process.execPath, cli]);
     else delete env.HERDR_USAGE_OMP;
@@ -322,6 +327,83 @@ test('a week whose reset time moves a little between readings is one week, also 
     fs.writeFileSync(file, JSON.stringify(l));
     assert.deepEqual(poll(second + 2 * hour, 6, second + WEEK_MS + step).weeks.map((w) => w.peak), [23, 64]);
   }
+});
+
+test('a week nothing was used in yet is kept only while it is the current one: its reset moves with every reading', t => {
+  const { run, state } = fixture(t);
+  const file = path.join(state, 'limits.json'), key = `omp:codex:${codex1.slice(0, 12)}`;
+  const weeks = () => JSON.parse(fs.readFileSync(file, 'utf8')).quotaHistory[key].weeks;
+  const poll = (at, pct, resets) => run(at, ['--limits', '--omp-quotas'], { history: { entries: [
+    entry('openai-codex', 'made-up-codex-1', 'openai-codex:primary', '7 days', at, pct / 100, resets)] } }).doc.quotas[0];
+  const first = now + day;
+  poll(now, 60, first);
+  // Not used for more than two days after the reset: 0%, resetting 7 days from each reading.
+  for (let i = 1; i <= 14; i++) {
+    const at = first + i * 4 * hour, q = poll(at, 0, at + WEEK_MS);
+    assert.deepEqual([q.week.pct, q.week.resets, q.weeks], [0, at + WEEK_MS, [{ resets: first, peak: 60 }]]);
+  }
+  assert.deepEqual(Object.keys(weeks()), [String(first), String(first + 56 * hour + WEEK_MS)]);
+  // Used: the week begins, with a reset that stays, under that reset.
+  const at = first + 3 * day, second = at + WEEK_MS;
+  poll(at - hour, 0, second - hour);
+  assert.deepEqual(poll(at + hour, 3, second).weeks, [{ resets: first, peak: 60 }]);
+  assert.deepEqual(Object.keys(weeks()), [String(first), String(second)]);
+  // Kept by a build before this one: gone, and the used ones stay.
+  const l = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (let i = 1; i <= 6; i++) l.quotaHistory[key].weeks[String(first + i * 4 * hour)] = [[first + i * hour, 0]];
+  fs.writeFileSync(file, JSON.stringify(l));
+  assert.deepEqual(poll(second + hour, 1, second + WEEK_MS).weeks.map((w) => w.peak), [3, 60]);
+});
+
+test('turned off, omp\'s files go and no other, a run under way brings none back, and turned on it is read at once', async t => {
+  const { home, dir, run, start, files } = fixture(t);
+  // On the real clock: a run under way is told from a later one by when each started.
+  const real = Date.now(), pi = 'pi-claude.json', both = [omp('claude', claude1), pi];
+  const record = { history: { entries: [entry('anthropic', 'made-up-claude-1', 'anthropic:7d', '7 Day', real - hour, 0.3, real + day)] } };
+  const on = () => run(null, ['--limits', '--omp-quotas'], record), off = (...flags) => run(null, [...flags, '--no-omp-quotas']);
+  assert.deepEqual(off('--limits').calls, []);
+  assert.equal(fs.existsSync(dir), false);
+  on();
+  fs.writeFileSync(path.join(dir, pi), JSON.stringify({ v: 1, source: 'pi', provider: 'claude', at: real, week: { pct: 7, resets: real + day } }));
+  assert.deepEqual(files(), both);
+  const gone = off('--limits');
+  assert.deepEqual([gone.calls, gone.doc.quotas.map((q) => q.source), files()], [[], ['pi'], [pi]]);
+  const hold = path.join(home, 'answer');
+  const late = start(null, ['--limits', '--omp-quotas'], { ...record, hold });
+  await until(() => late.calls() === 1);
+  off('--limits');
+  fs.writeFileSync(hold, '');
+  await late.done;
+  assert.deepEqual(files(), [pi]);
+  assert.deepEqual([on().calls, files()], [[HISTORY], both]);
+  off(); // the full collection removes them too
+  assert.deepEqual(files(), [pi]);
+});
+
+test('an account omp has no report for is still signed in: it takes its recorded limits', t => {
+  const { run, files, read, private_ } = fixture(t);
+  const network = ['--limits', '--omp-quotas', '--omp-quota-network'];
+  const without = (...accountsWithoutUsage) => ({ reports: [live.reports[0]], accountsWithoutUsage });
+  run(now, network, { live: without({ provider: 'anthropic', type: 'oauth', accountId: 'made-up-claude-2', email: 'someone@example.invalid' }) });
+  assert.deepEqual(files(), [omp('claude', claude1), omp('claude', claude2)].sort()); // Codex is signed out
+  assert.deepEqual([read(omp('claude', claude2)).at, read(omp('claude', claude2)).week.pct], [now - hour, 35]);
+  // One without an id could be any account of its provider: no file of it goes. An API key is none.
+  run(now + 6 * minute, network, { live: without({ provider: 'anthropic', type: 'oauth', email: 'someone@example.invalid' }) });
+  assert.ok(files().includes(omp('claude', claude2)));
+  run(now + 12 * minute, network, { live: without({ provider: 'anthropic', type: 'api_key' }) });
+  assert.deepEqual(files(), [omp('claude', claude1)]);
+  private_();
+});
+
+test('a record of several busy accounts is read whole', t => {
+  const { run, files } = fixture(t);
+  const ids = [['anthropic', 'anthropic:7d', '7 Day'], ['openai-codex', 'openai-codex:primary', '7 days']].flatMap(([p, l, w]) => [1, 2, 3].map((i) => [p, `made-up-many-${p}-${i}`, l, w]));
+  const entries = [];
+  for (let h = 192; h > 0; h--) for (const [p, id, l, w] of ids) for (const limitId of [l, `${l}:made-up-a`, `${l}:made-up-b`, `${l}:made-up-c`]) entries.push(entry(p, id, limitId, w, now - h * hour, 0.2, now + day));
+  const doc = { entries };
+  assert.ok(JSON.stringify(doc).length > 1 << 20);
+  run(now, ['--limits', '--omp-quotas'], { history: { file: doc } });
+  assert.equal(files().length, 6);
 });
 
 test('values a quota file would refuse are left out, never the rest of the reading', t => {

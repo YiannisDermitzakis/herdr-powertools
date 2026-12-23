@@ -22,6 +22,7 @@
 //   --agy-limits    only Agy's limits and limits.json: the sidebar's 5-minute poll
 //   --omp-quotas    write omp's recorded limits as quota files first (ompQuotas, at most every 5 minutes)
 //   --omp-quota-network  with --omp-quotas, ask omp for live limits (may contact the providers)
+//   --no-omp-quotas  remove the quota files --omp-quotas wrote (ompOff)
 //
 // Environment:
 //   COPILOT_HOME        where Copilot CLI keeps its files (default <home>/.copilot), when --home
@@ -202,7 +203,7 @@ const AGENTS = [...Object.keys(NEEDLES), 'opencode', 'agy'];
 function parseArgs(argv) {
   const o = { home: null, state: undefined, rg: true, now: null, pretty: false, help: false, limits: false,
     quotas: true, agyLimits: false, agyQuotaNetwork: false, codexQuotaNetwork: false, copilotQuotaNetwork: false,
-    ompQuotas: false, ompQuotaNetwork: false, devcontainers: true, dockerTimeout: 3000, off: [] };
+    ompQuotas: false, ompQuotaNetwork: false, ompOff: false, devcontainers: true, dockerTimeout: 3000, off: [] };
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
     let inline = null;
@@ -226,6 +227,7 @@ function parseArgs(argv) {
     else if (a === '--copilot-quota-network' && inline === null) o.copilotQuotaNetwork = true;
     else if (a === '--omp-quotas' && inline === null) o.ompQuotas = true;
     else if (a === '--omp-quota-network' && inline === null) o.ompQuotaNetwork = true;
+    else if (a === '--no-omp-quotas' && inline === null) o.ompOff = true;
     else if (/^--no-/.test(a) && AGENTS.includes(a.slice(5))) { if (!o.off.includes(a.slice(5))) o.off.push(a.slice(5)); }
     else if (a === '--docker-timeout') { o.dockerTimeout = Number(val()); if (!Number.isFinite(o.dockerTimeout) || o.dockerTimeout <= 0) throw new Error('--docker-timeout needs a number of ms'); }
     else if (a === '--pretty') o.pretty = true;
@@ -929,7 +931,7 @@ async function refreshCodexQuota(home, customHome, fixedTime) {
 // hourly snapshots omp has recorded (`--history`), which never leave the machine. A failed live
 // read falls back to them in the same run.
 const OMP_MS = 15_000;
-const OMP_BYTES = 1 << 20;
+const OMP_BYTES = 16 << 20; // 8 days of hourly snapshots of one account can take half a MiB
 const OMP_EVERY = 5 * 60_000; // both views poll more often: omp runs at most this often per mode
 const OMP_PROVIDERS = { anthropic: 'claude', 'openai-codex': 'codex' };
 const OMP_FILE = /^omp-(claude|codex)-[0-9a-f]{12}\.json$/;
@@ -947,9 +949,11 @@ function ompRun(cmd, args) {
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); }
     });
     child.stdout.on('data', b => {
+      const over = bytes > OMP_BYTES;
       bytes += b.length;
-      if (bytes > OMP_BYTES) stop();
-      else chunks.push(b);
+      if (bytes <= OMP_BYTES) return chunks.push(b);
+      if (!over) process.stderr.write(`collect: omp limits not read: more than ${OMP_BYTES >> 20} MiB\n`);
+      stop();
     });
   });
 }
@@ -972,6 +976,7 @@ const ompRead = () => ({ readings: new Map(), seen: new Set(), unsure: new Set()
 
 // `omp usage --json`: reports[] of { provider, fetchedAt, metadata.accountId, limits[] }. A limit
 // with a tier is one model's, not the account's; a window is known by its length alone.
+// accountsWithoutUsage[] of { provider, type, accountId } are signed in too, without a report.
 function ompLive(doc, now) {
   if (!Array.isArray(doc?.reports)) return null;
   const got = ompRead();
@@ -985,6 +990,12 @@ function ompLive(doc, now) {
       const name = l.window?.durationMs === WINDOW_MS.week ? 'week' : l.window?.durationMs === WINDOW_MS.fiveHour ? 'fiveHour' : null;
       if (name) ompPut(got.readings, provider, id, r.fetchedAt, name, l.amount.usedFraction, l.window.resetsAt, now);
     }
+  }
+  for (const a of Array.isArray(doc.accountsWithoutUsage) ? doc.accountsWithoutUsage : []) {
+    const provider = OMP_PROVIDERS[a?.provider], id = a?.accountId;
+    if (!provider) continue;
+    if (typeof id === 'string' && id) got.seen.add(`${provider}:${accountDigest(provider, id)}`);
+    else if (a.type === 'oauth') got.unsure.add(provider); // an API key has no limits of its own
   }
   return got;
 }
@@ -1110,6 +1121,18 @@ async function ompQuotas(dir, home, customHome, network, clock) {
     if (at > now && at <= clock()) return;
     writeAtomic(published, { at: now });
     ompPublish(dir, got, trails, clock);
+  });
+}
+
+// omp's limits turned off: its files go, so a row only omp fills goes too. The mark of the last run
+// goes with them, so omp is read at once when they are turned on again, and a run still under way
+// publishes nothing.
+function ompOff(dir, clock) {
+  const ours = () => fs.readdirSync(dir).filter((name) => name === '.omp-checked' || OMP_FILE.test(name));
+  if (!exists(dir) || !ours().length) return;
+  withLock(dir, () => {
+    writeAtomic(path.join(dir, '.omp-published'), { at: clock() });
+    for (const name of ours()) fs.rmSync(path.join(dir, name), { force: true });
   });
 }
 
@@ -3475,15 +3498,24 @@ function joinSplitWeeks(weeks, samples) {
   }
 }
 
+// Whether anything was used in a week (its trail).
+const usedWeek = (trail) => pairs(trail).some(([, pct]) => pct > 0);
+
+// Until something is used a Codex week has not begun: OpenAI answers 0% with a reset 7 days from each
+// question, so every reading would be a week of its own. Such a week is kept only while it is the
+// current one, under its newest reset.
 function sampledWeek(weeks, samples, reading, now) {
   joinSplitWeeks(weeks, samples);
   const resets = reading.week?.resets;
-  const key = reading.week ? Object.keys(weeks).find((k) => Math.abs(Number(k) - resets) <= CODEX_JITTER_MS) ?? String(resets) : null;
-  if (key) {
-    const saved = sampledTrail(weeks[key], samples[key], reading, now);
+  let key = null;
+  if (reading.week) {
+    const known = Object.keys(weeks).find((k) => Math.abs(Number(k) - resets) <= CODEX_JITTER_MS);
+    key = known !== undefined && usedWeek(weeks[known]) ? known : String(resets);
+    const saved = sampledTrail(weeks[known], samples[known], reading, now);
     weeks[key] = saved.trail;
     samples[key] = saved.samples;
   }
+  for (const k of Object.keys(weeks)) if (k !== key && !usedWeek(weeks[k])) delete weeks[k];
   reading.weeks = priorWeeks(weeks, key, now);
   for (const k of Object.keys(samples)) if (!weeks[k] || k !== key) delete samples[k];
 }
@@ -4131,7 +4163,7 @@ function cmp(a, b) {
   return 0;
 }
 
-const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--copilot-quota-network] [--codex-quota-network] [--omp-quotas [--omp-quota-network]]\n`;
+const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--copilot-quota-network] [--codex-quota-network] [--omp-quotas [--omp-quota-network] | --no-omp-quotas]\n`;
 
 async function main(argv) {
   const t0 = Date.now();
@@ -4163,8 +4195,9 @@ async function main(argv) {
     on('agy') && opt.agyQuotaNetwork && !opt.limits ? agyLimits(home, now, customHome) : null,
     on('copilot') && opt.copilotQuotaNetwork && !opt.agyLimits ? refreshCopilotQuota(home, customHome, opt.now) : null,
     on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshCodexQuota(home, customHome, opt.now) : null,
-    quotaDir && opt.ompQuotas && ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, () => opt.now ?? Date.now()).catch((e) => {
-      process.stderr.write(`collect: omp limits not kept: ${e.message}\n`);
+    quotaDir && (opt.ompQuotas || opt.ompOff) && (async (clock) => (opt.ompQuotas
+      ? ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, clock) : ompOff(quotaDir, clock)))(() => opt.now ?? Date.now()).catch((e) => {
+      process.stderr.write(`collect: omp limits not ${opt.ompQuotas ? 'kept' : 'removed'}: ${e.message}\n`);
     }),
   ]);
   const readCache = on('copilot') && !opt.agyLimits;
