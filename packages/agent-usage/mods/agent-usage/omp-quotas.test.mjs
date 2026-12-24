@@ -241,6 +241,32 @@ test('a run that ends after a newer one neither brings back a signed-out account
   assert.deepEqual(files(), [omp('claude', claude1)]);
 });
 
+test('an account a live report found signed out comes back only with a later snapshot', t => {
+  const { run, files, read } = fixture(t);
+  const network = ['--limits', '--omp-quotas', '--omp-quota-network'], recorded = ['--limits', '--omp-quotas'];
+  const both = [omp('claude', claude2), omp('codex', codex1)].sort();
+  run(now, recorded);
+  assert.deepEqual(files(), both);
+  const only = { reports: [live.reports[1]] }; // Codex alone
+  run(now + minute, network, { live: only });
+  assert.deepEqual(files(), [omp('codex', codex1)]);
+  // The widget polls without --omp-quota-network while Herdr is inactive; a live read can fail too.
+  run(now + 6 * minute, recorded);
+  assert.deepEqual(files(), [omp('codex', codex1)]);
+  run(now + 7 * minute, network, { live: 'fail' });
+  assert.deepEqual(files(), [omp('codex', codex1)]);
+  // Signed in again: omp records it.
+  const again = { entries: [...history.entries, entry('anthropic', 'made-up-claude-2', 'anthropic:7d', '7 Day', now + 10 * minute, 0.4, now + 2 * day)] };
+  run(now + 12 * minute, recorded, { history: again });
+  assert.deepEqual([files(), read(omp('claude', claude2)).week.pct], [both, 40]);
+  // Turned off and on: nothing live is known, so the record alone tells.
+  run(now + 13 * minute, network, { live: only });
+  assert.deepEqual(files(), [omp('codex', codex1)]);
+  run(now + 14 * minute, ['--limits', '--no-omp-quotas']);
+  run(now + 14 * minute, recorded);
+  assert.deepEqual(files(), both);
+});
+
 test('a signed-out account\'s file goes after a run that read omp, never after a failed one', t => {
   const { dir, run, files } = fixture(t);
   fs.mkdirSync(dir, { recursive: true });
@@ -374,6 +400,18 @@ test('turned off, omp\'s files go and no other, a run under way brings none back
   fs.writeFileSync(hold, '');
   await late.done;
   assert.deepEqual(files(), [pi]);
+  assert.deepEqual([on().calls, files()], [[HISTORY], all]);
+  // Off and on again while a run is under way: another run's mark is not its own.
+  off();
+  const again = path.join(home, 'answer again');
+  const before = start(now, ['--limits', '--omp-quotas'], { hold: again });
+  await until(() => before.calls() === 1);
+  off();
+  run(now + minute, ['--limits', '--omp-quotas'], { history: 'fail' });
+  fs.writeFileSync(again, '');
+  await before.done;
+  assert.deepEqual(files(), [pi]);
+  off();
   assert.deepEqual([on().calls, files()], [[HISTORY], all]);
   off(); // the full collection removes them too
   assert.deepEqual(files(), [pi]);

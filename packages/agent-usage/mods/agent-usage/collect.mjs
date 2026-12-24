@@ -1081,7 +1081,8 @@ function ompFile(r, trail) {
 // and ends after it changes nothing. Both under the folder's own lock, never held while omp runs.
 // After a run that read omp, the files of accounts it no longer reports go; a failed run deletes
 // nothing. The live report leaves out an account that signed out. The record names it until its
-// snapshots are over 8 days old, so with recorded readings alone its file stays that long.
+// snapshots are over 8 days old, so with recorded readings alone its file stays that long; after a
+// live report (`live` in .omp-published, when its run started) only a later snapshot brings it back.
 // `clock`: the time now, read again after each command, since a live report is fetched while omp runs.
 async function ompQuotas(dir, home, customHome, network, clock) {
   const cmd = quotaCommand('omp', home, customHome);
@@ -1106,6 +1107,7 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   if (now === null) return;
   const live = network ? await ompRun(cmd, ['usage', '--json']) : null;
   let got = ompLive(live, clock());
+  const answered = !!got;
   // Live readings take their trail from the recorded ones too: one more bounded read, whose
   // failure only leaves the trail out.
   const doc = await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']);
@@ -1117,25 +1119,29 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   if (!got) return;
   const trails = ompTrails(doc, clock());
   withLock(dir, () => {
-    if (!Number.isFinite(readJson(marker)?.[mode])) return; // turned off meanwhile (ompOff())
-    const published = path.join(dir, '.omp-published'), at = readJson(published)?.at;
-    if (at > now && at <= clock()) return;
-    writeAtomic(published, { at: now });
-    ompPublish(dir, got, trails, clock);
+    if (readJson(marker)?.[mode] !== now) return; // turned off meanwhile (ompOff()), maybe on again since
+    const published = path.join(dir, '.omp-published'), last = readJson(published);
+    if (last?.at > now && last.at <= clock()) return;
+    const known = last?.live <= now ? last.live : null;
+    const seenLive = answered ? now : known;
+    writeAtomic(published, { at: now, ...(seenLive && { live: seenLive }) });
+    ompPublish(dir, got, trails, clock, answered ? null : known);
   });
 }
 
-// omp's limits turned off: its files go, so a row only omp fills goes too. The mark of the last run
-// goes with them, so omp is read at once when they are turned on again, and a run still under way,
-// which finds its mark gone, publishes nothing.
+// omp's limits turned off: its files go, so a row only omp fills goes too. The marks go with them,
+// so omp is read at once when they are turned on again, every account of its record included, and a
+// run still under way, which finds its mark gone, publishes nothing.
 function ompOff(dir) {
-  const ours = () => fs.readdirSync(dir).filter((name) => name === '.omp-checked' || OMP_FILE.test(name));
+  const ours = () => fs.readdirSync(dir).filter((name) => name === '.omp-checked' || name === '.omp-published' || OMP_FILE.test(name));
   if (!exists(dir) || !ours().length) return;
   withLock(dir, () => { for (const name of ours()) fs.rmSync(path.join(dir, name), { force: true }); });
 }
 
 // Writes the files of what a run read (`got`), and removes those of accounts it didn't name.
-function ompPublish(dir, got, trails, clock) {
+// `live`, for recorded readings: when omp last told who is signed in. An account without a file
+// since then was signed out, unless omp has recorded it later.
+function ompPublish(dir, got, trails, clock, live) {
   const keep = new Set();
   for (const [k, r] of got.readings) {
     const file = ompFile(r, trails.get(k));
@@ -1145,6 +1151,7 @@ function ompPublish(dir, got, trails, clock) {
     const p = path.join(dir, name);
     // A recorded snapshot never replaces a newer live reading.
     const old = readJson(p);
+    if (!old && live && file.at <= live) continue;
     const newer = old?.at > file.at && old.at <= clock();
     if (!newer && JSON.stringify(old) !== JSON.stringify(file)) writeAtomic(p, file);
   }
