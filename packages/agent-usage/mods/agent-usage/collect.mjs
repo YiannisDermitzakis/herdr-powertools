@@ -715,9 +715,11 @@ function codexLogin(home) {
 // A host login of another account is a switch: the weeks are kept under the account they are of
 // (`codexOthers`: { digest: { at, weeks } }, at the switch's time), the new one's come back, and a
 // host transcript's reading from before the time auth.json became the new login's is the account's
-// before, never this one's (history() leaves it out). The switch's time is kept: a token refresh moves auth.json later
-// but keeps the account, and changes nothing. History kept before accounts were recorded is the
-// first account's (no `codexSince`). → whether `l` changed
+// before, never this one's (history() leaves it out). `codexPast` keeps who was signed in until
+// then ([digest, from (null: always), to], oldest first), so a reading no full collection had seen
+// at the switch still reaches its own account (codexLate()). The switch's time is kept: a token
+// refresh moves auth.json later but keeps the account, and changes nothing. History kept before
+// accounts were recorded is the first account's (no `codexSince`). → whether `l` changed
 function codexAccount(l, login) {
   if (!login || l.codexAcct === login.acct) return false;
   if (l.codexAcct !== undefined) {
@@ -726,11 +728,16 @@ function codexAccount(l, login) {
     l.codexWeeks = plain(others.get(login.acct)?.weeks);
     others.delete(login.acct);
     l.codexOthers = newestAccounts(others);
+    l.codexPast = [...codexPast(l), [l.codexAcct, l.codexSince ?? null, login.at]].slice(-CODEX_PAST);
     l.codexSince = login.at;
   }
   l.codexAcct = login.acct;
   return true;
 }
+
+const CODEX_PAST = 64; // sign-ins kept: a reading of an older one has long been collected
+const codexPast = (l) => (Array.isArray(l.codexPast) ? l.codexPast : [])
+  .filter((p) => Array.isArray(p) && ACCT.test(p[0]) && (p[1] === null || Number.isFinite(p[1])) && Number.isFinite(p[2]));
 
 // What limits.json keeps of the accounts not in use, by digest: valid entries, and the newest.
 const ACCOUNTS_KEPT = 8; // the current one included
@@ -3543,6 +3550,22 @@ function joinCodexWeeks(weeks, windows, now) {
   return { key, week, changed };
 }
 
+// Joins the host transcripts' readings from before the switch to the account signed in now to the
+// weeks of the account signed in at their time (`codexPast`): the full collection before a switch
+// can be older than that account's last replies. One switched back to has them in the weeks in use.
+// → whether `l` changed
+function codexLate(l, readings, now) {
+  const past = codexPast(l);
+  let changed = false;
+  for (const acct of new Set(past.map((p) => p[0]))) {
+    const weeks = acct === l.codexAcct ? l.codexWeeks : plain(l.codexOthers)[acct]?.weeks;
+    if (!weeks || typeof weeks !== 'object') continue; // no longer among those kept
+    const theirs = readings.filter((x) => x.host && past.some(([a, from, to]) => a === acct && x.ts >= (from ?? -Infinity) && x.ts < to));
+    if (joinCodexWeeks(weeks, codexResult(theirs, now).codexWindows, now).changed) changed = true;
+  }
+  return changed;
+}
+
 // Claude's readings (`limits`, claudeLimits()'s, with its `others`) against what limits.json keeps
 // (`l`), each in the history of its own account, so no week of one is shown for another, one with
 // the same reset time included. → { key: the reset of `limits`' week, changed }
@@ -3812,7 +3835,7 @@ function extraWeeks(l, agy, quotas, now) {
 
 const limitsState = (l) => ({
   v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, claudeOthers: l.claudeOthers,
-  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers,
+  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers, codexPast: l.codexPast,
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });
 
@@ -4284,6 +4307,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
     // Read under the lock: a login read before it could undo a newer poll's switch.
     const login = codexHome ? codexLogin(codexHome) : null;
     let lchanged = codexAccount(l, login);
+    if (codexLate(l, res.codexReadings, now)) lchanged = true;
     // Readings from before the switch are the account's before, but a container's own by name.
     const own = codexOwn(l.codexAcct, l.codexSince);
     const since = res.codexReadings.filter((x) => own(x) || x.ts >= (l.codexSince ?? -Infinity));

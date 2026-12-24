@@ -1586,6 +1586,49 @@ test('Codex weeks: a switch back to an account goes on with its own history', (t
   assert.deepEqual(Object.keys(h.saved().codexOthers), [h.digest('made-up-2')]);
 });
 
+// The full collection runs only while the dashboard is open; the sidebar's poll records a switch.
+function codexLateHome(t) {
+  const h = codexSwitchHome(t);
+  const go = (at, ...more) => run(h.home, ['--state', h.state, '--no-devcontainers', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at)), ...more]);
+  const pcts = (weeks) => Object.values(weeks).flat().map((p) => p[1]);
+  return { h, full: (at) => go(at).limits.codex, poll: (at) => go(at, '--limits'),
+    kept: () => ({ now: pcts(h.saved().codexWeeks), others: Object.fromEntries(Object.entries(h.saved().codexOthers).map(([a, o]) => [a, pcts(o.weeks)])) }) };
+}
+
+test('Codex weeks: replies no full collection saw before a switch still reach their own account', (t) => {
+  const { h, full, poll, kept } = codexLateHome(t);
+  const one = h.signIn('made-up-1');
+  h.rollout('a', 20, one - 2 * 3_600_000);
+  full(one + 10);
+  h.rollout('b', 80, one - 3_600_000);
+  const two = h.signIn('made-up-2');
+  poll(two + 1);
+  h.rollout('c', 5, Math.ceil(two) + 5);
+  assert.deepEqual(full(two + 60_000).week.trail.map((p) => p[1]), [5]);
+  assert.deepEqual(kept(), { now: [5], others: { [h.digest('made-up-1')]: [20, 80] } });
+  // Collected again, nothing changes; back on the first account, its week goes on from there.
+  full(two + 120_000);
+  assert.deepEqual(kept(), { now: [5], others: { [h.digest('made-up-1')]: [20, 80] } });
+  const back = h.signIn('made-up-1');
+  h.rollout('d', 85, Math.ceil(back) + 5);
+  assert.deepEqual(full(back + 60_000).week.trail.map((p) => p[1]), [20, 80, 85]);
+});
+
+test('Codex weeks: a switch and back before any full collection loses neither account\'s replies', (t) => {
+  const { h, full, poll, kept } = codexLateHome(t);
+  const one = h.signIn('made-up-1');
+  h.rollout('a', 20, one - 2 * 3_600_000);
+  full(one + 10);
+  h.rollout('b', 80, one - 3_600_000);
+  const two = h.signIn('made-up-2');
+  poll(two + 1);
+  h.rollout('c', 5, Math.ceil(two) + 5);
+  const back = h.signIn('made-up-1');
+  poll(back + 1);
+  full(back + 60_000);
+  assert.deepEqual(kept(), { now: [20, 80], others: { [h.digest('made-up-2')]: [5] } });
+});
+
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
   const h = codexSwitchHome(t);
   const poll = (at, state = ['--state', h.state]) => run(h.home, [...state, '--limits', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).codexLogin;
