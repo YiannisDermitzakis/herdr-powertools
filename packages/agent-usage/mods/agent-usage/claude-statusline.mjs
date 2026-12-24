@@ -185,6 +185,14 @@ function save(reading, session, apiMs) {
       }
       return e;
     };
+    // A session's API time starts again when Claude Code does: no account's entry of it stays ahead
+    // of the one just taken, or its next replies would look older than that entry.
+    const recount = (key) => {
+      for (const w of [wins, ...[...kept.values()].map((k) => k.wins)]) {
+        for (const x of [w[key]?.seen?.[id], w[key]?.stale?.[id]]) if (x && x[2] > api) x[2] = api;
+      }
+    };
+    let restarted = false;
     // A cache written before accounts were recorded (no `acctFrom`) is this account's.
     const same = !old || !('acctFrom' in old) || (old.acct ?? null) === (who.acct ?? null);
     // The windows this reading counts in: of the account at the top, not one whose last reading
@@ -210,20 +218,29 @@ function save(reading, session, apiMs) {
           if (Object.keys(stale).length) wins[key] = { ...wins[key], stale: entries(stale) };
         }
       } else {
-        for (const [key] of WINDOWS) if (id && key in reading && !last(key)) {
-          // Not seen yet: its reading is maybe the other account's until its next reply, in a
-          // window the cache has no reading of too (`{ stale }` alone).
-          const e = api === null ? [reading[key], now] : [reading[key], now, api];
-          wins[key] = { ...wins[key], stale: entries({ ...wins[key]?.stale, [id]: e }) };
+        for (const [key] of WINDOWS) if (id && key in reading) {
+          const known = last(key);
+          if (!known) {
+            // Not seen yet: its reading is maybe the other account's until its next reply, in a
+            // window the cache has no reading of too (`{ stale }` alone).
+            const e = api === null ? [reading[key], now] : [reading[key], now, api];
+            wins[key] = { ...wins[key], stale: entries({ ...wins[key]?.stale, [id]: e }) };
+          } else if (api !== null && known[2] > api && known === kept.get(who.acct)?.wins[key]?.seen?.[id]) {
+            recount(key); // last counted for this very account, and started again: its next reply is fresh
+            restarted = true;
+          }
         }
         names = { ...(old.acct !== undefined && { acct: old.acct }), acctFrom: old.acctFrom };
       }
     }
-    for (const [key] of counted) if (key in reading) wins[key] = step(wins[key], reading[key], reading[key + 'Resets'], id, api, now);
+    for (const [key] of counted) if (key in reading) {
+      wins[key] = step(wins[key], reading[key], reading[key + 'Resets'], id, api, now);
+      if (id && api !== null && wins[key].seen?.[id]?.[2] === api) recount(key);
+    }
     const out = fields(wins);
     // Nothing new but `acctFrom` or another account's window that ended: no write, so the file's
     // time stays the reading's (its `at`).
-    if (JSON.stringify(out) === JSON.stringify({ ...old, accounts: undefined, acct: undefined, acctFrom: undefined }) && names.acct === old?.acct) return;
+    if (!restarted && JSON.stringify(out) === JSON.stringify({ ...old, accounts: undefined, acct: undefined, acctFrom: undefined }) && names.acct === old?.acct) return;
     const others = [...kept].sort((a, b) => b[1].at - a[1].at).slice(0, ACCOUNTS_MOST - 1);
     const accounts = Object.fromEntries(others.map(([a, k]) => [a, { at: k.at, ...fields(k.wins) }]));
     const next = JSON.stringify({ ...out, ...(others.length && { accounts }), ...names });

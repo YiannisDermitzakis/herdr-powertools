@@ -3503,10 +3503,12 @@ function claudeWeek(l, limits) {
 // The current window's claudeStep against one account's history (`h`): its trail in `weeks`, its
 // restarts, the reading on hold and the statusline's `seen` of the last look in `checks`. Sets the
 // reading, its samples, trail and restarts, and the earlier weeks on `limits`, and takes its `obs`
-// out. → the reset of its week, or null
+// out. A reading older than the newest the history took changes nothing in a week it has: a lower
+// one would pass for a reset. → the reset of its week, or null
 function claudeHistory(h, limits) {
   const { weeks, checks } = h;
   let key = null;
+  const late = h.at > limits.at;
   if (!(h.at >= limits.at)) h.at = limits.at;
   if (limits.week && limits.week.resets !== null && limits.obs) {
     key = String(limits.week.resets);
@@ -3514,10 +3516,14 @@ function claudeHistory(h, limits) {
     const p = ck.pend;
     const pend = p && typeof p === 'object' && (p.dir === 'down' || p.dir === 'up') && [p.at, p.pct, p.last].every(Number.isFinite) ? p : null;
     const prevSeen = ck.seen && typeof ck.seen === 'object' ? seenMap(ck.seen) : null;
-    const r = claudeStep({ trail: pairs(weeks[key]), restarts: pairs(ck.restarts), pend, seen: prevSeen }, limits.obs);
-    weeks[key] = r.trail;
-    if (r.restarts.length || r.pend || r.seen) checks[key] = { restarts: r.restarts, pend: r.pend, ...(r.seen ? { seen: r.seen } : {}) };
-    else delete checks[key];
+    const prev = { trail: pairs(weeks[key]), restarts: pairs(ck.restarts), pend, seen: prevSeen };
+    const newest = late ? prev.trail[prev.trail.length - 1] : null;
+    const r = newest ? { ...prev, pct: newest[1], samples: [] } : claudeStep(prev, limits.obs);
+    if (!newest) {
+      weeks[key] = r.trail;
+      if (r.restarts.length || r.pend || r.seen) checks[key] = { restarts: r.restarts, pend: r.pend, ...(r.seen ? { seen: r.seen } : {}) };
+      else delete checks[key];
+    }
     Object.assign(limits.week, { pct: r.pct, samples: r.samples, trail: r.trail, restarts: r.restarts });
   }
   delete limits.obs;

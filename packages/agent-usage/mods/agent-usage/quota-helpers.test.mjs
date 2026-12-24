@@ -244,6 +244,68 @@ test('Claude history: a reading of another account read before a newer one was k
   assert.deepEqual([back.acct, back.week.trail.map(x => x[1])], [digest('made-up-a'), [60]]);
 });
 
+test('Claude history: a late, lower reading is no reset, of the account at the top or of another', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const A = digest('made-up-a'), B = digest('made-up-b');
+  const login = (id) => fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: id } }));
+  const state = path.join(home, 'state');
+  const poll = (text, s) => {
+    fs.writeFileSync(cache, text);
+    fs.utimesSync(cache, now / 1000 + s, now / 1000 + s);
+    const { week: w, acct } = JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+    return [acct, w.pct, w.trail.map(x => x[1]), w.restarts];
+  };
+  const reply = (...a) => { run([statusline], said('a', ...a)); return fs.readFileSync(cache, 'utf8'); };
+  login('made-up-a');
+  const a1 = reply(40, undefined, 1000), a2 = reply(60, undefined, 2000);
+  assert.deepEqual(poll(a2, 100), [A, 60, [60], []]);
+  assert.deepEqual(poll(a1, 50), [A, 60, [60], []]); // a full collection that read it before that poll
+  fs.writeFileSync(cache, a2);
+  login('made-up-b');
+  const b = JSON.stringify({ ...JSON.parse(reply(10, undefined, 3000)), accounts: undefined });
+  assert.deepEqual(poll(b, 200), [B, 10, [10], []]);
+  assert.deepEqual(poll(a1, 60), [A, 60, [60], []]);
+  const kept = JSON.parse(fs.readFileSync(path.join(state, 'limits.json'), 'utf8'));
+  assert.equal(kept.claudeAcct, B);
+  assert.deepEqual([kept.claudeOthers[A].weeks[week * 1000].map(x => x[1]), kept.claudeOthers[A].checks[week * 1000].restarts], [[60], []]);
+  assert.deepEqual(poll(a2, 300), [A, 60, [60], []]); // a newer look is taken again
+});
+
+test('Claude accounts: a resumed session, its API time starting again, still counts', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const A = digest('made-up-a'), B = digest('made-up-b');
+  const login = (id) => fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: id } }));
+  const read = () => { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); return [c.acct, c.sevenDay, Object.values(c.accounts ?? {}).map(o => o.sevenDay)]; };
+  // One session replied on A, then on B.
+  login('made-up-a');
+  run([statusline], said('a', 60, 40, 5000));
+  login('made-up-b');
+  run([statusline], said('a', 10, 5, 6000));
+  // Claude Code is closed and the session resumed: A's entry, from before, holds nothing back.
+  run([statusline], said('a', 10, 5, 100));
+  run([statusline], said('a', 12, 6, 200));
+  assert.deepEqual(read(), [B, 12, [60]]);
+  // Resumed on A, while B replied last: a reply records the new count, the next one counts.
+  login('made-up-a');
+  run([statusline], said('a', 61, 41, 300));
+  assert.deepEqual(read(), [A, 61, [12]]);
+  login('made-up-b');
+  run([statusline], said('b', 13, 6, 10));
+  run([statusline], said('b', 14, 6, 20));
+  assert.deepEqual(read(), [B, 14, [61]]);
+  login('made-up-a');
+  run([statusline], said('a', 62, 41, 5));
+  assert.deepEqual(read(), [B, 14, [61]]);
+  run([statusline], said('a', 63, 41, 15));
+  assert.deepEqual(read(), [A, 63, [14]]);
+  // Signed in to the other account and started again at once: not told apart from an old redraw.
+  login('made-up-b');
+  run([statusline], said('a', 63, 41, 4));
+  assert.deepEqual(read(), [A, 63, [14]]);
+});
+
 test('Claude accounts: each keeps its windows and history through switches, and the others are sources of their own', t => {
   const { home, cache, run } = fixture(t);
   const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
