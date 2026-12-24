@@ -1369,11 +1369,11 @@ test('limits.codex after a login switch: only the new account\'s readings, under
   const refresh = h.signIn('made-up-2');
   assert.deepEqual(codex(refresh + 60_000), [5, h.digest('made-up-2')]);
   assert.equal(h.saved().codexSince, two);
-  // Without state no switch is recorded: account 1's 80% is held against the newer readings (a drop
-  // not yet confirmed), so the week is not named for the login.
+  // Without state no switch is recorded: only what came since auth.json became what it is counts, so
+  // account 1's 80% is out of it.
   h.rollout('c', 6, Math.ceil(refresh) + 5);
   assert.deepEqual(codex(refresh + 60_000), [6, h.digest('made-up-2')]);
-  assert.deepEqual(codex(refresh + 60_000, ['--no-state']), [80, undefined]);
+  assert.deepEqual(codex(refresh + 60_000, ['--no-state']), [6, h.digest('made-up-2')]);
 });
 
 test('limits.codex: a dev container\'s readings never join the week or the history of the host\'s account', (t) => {
@@ -1483,6 +1483,11 @@ test('limits.codex: a dev container signed in to the host\'s account shares its 
   assert.deepEqual(g.codex(60_000), [10, true, [90]]);
   g.h.rollout('cfg', 95, g.at - 4 * DAY, path.join(g.docker, cid, 'fs', 'cfg/sessions/2026/12/20'), 1);
   assert.deepEqual(g.codex(120_000), [10, true, [90]]);
+  // Without state, a newer reading of the container's names the week: the host's from before its
+  // sign-in may be another account's, and stay out of the weeks shown.
+  const f = setup('made-up-1');
+  f.h.rollout('box-new', 30, f.at + 150_000, f.days);
+  assert.deepEqual(f.codex(180_000, ['--no-state']), [30, true, []]);
 });
 
 test('limits.codex: what a dev container used before it stopped counts, though no refresh saw it running', (t) => {

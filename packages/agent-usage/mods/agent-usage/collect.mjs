@@ -3177,17 +3177,6 @@ function joinCodexWeeks(weeks, windows, now) {
   return { key, week, changed };
 }
 
-// Names the Codex reading (`codex`, of the newest reading `newest`) for the host login without
-// state, when it is that login's. No switch is recorded then, so the week shown must also be that
-// reading's own percentage: codexTrail() holds a drop until it is confirmed, so the week can still
-// be an older reading's, maybe of the account before.
-function nameCodex(codex, newest, login) {
-  if (!codexOwn(login.acct, codexFrom(null, login))(newest)) return;
-  const own = [codex.primary, codex.secondary].find((x) => x && x.windowMinutes === CODEX_WEEK_MIN)?.pct;
-  if (codex.week && codex.week.pct !== own) return;
-  codex.acct = login.acct;
-}
-
 // The current window's claudeStep against what limits.json keeps (`l`): its trail in claudeWeeks,
 // its restarts, the reading on hold and the statusline's `seen` of the last look in claudeChecks. Sets the reading, its samples, trail and
 // restarts, and the earlier weeks on `limits`, and takes its `obs` out. → { key, changed }
@@ -4089,16 +4078,17 @@ async function main(argv) {
   const limits = on('claude') ? claudeLimits(home) : null;
   let codex = res.codexLimits;
   if (codex) {
-    // Without state, no switch is recorded: since auth.json became the login's (history() names it otherwise).
+    // Without state, no switch is recorded (history() names the reading otherwise): the login's are
+    // the readings since auth.json became what it is, and when the newest is one, only they count.
     const alone = !stateDir && on('codex') ? codexLogin(home) : null;
-    // The login's week holds no other account's readings: see history().
-    const own = alone && codexOwn(alone.acct, null);
-    if (alone && own(res.codexNewest) && !res.codexReadings.every(own)) {
+    const own = alone && codexOwn(alone.acct, codexFrom(null, alone));
+    const named = !!own && own(res.codexNewest);
+    if (named && !res.codexReadings.every(own)) {
       Object.assign(res, codexResult(res.codexReadings.filter(own), now));
       codex = res.codexLimits;
     }
     codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
-    if (alone) nameCodex(codex, res.codexNewest, alone);
+    if (named) codex.acct = alone.acct;
   }
   // Copilot on with no reading at all: an empty one, so history() still gives its earlier months;
   // left out again when there are none.
