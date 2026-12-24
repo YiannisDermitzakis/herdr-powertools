@@ -267,6 +267,20 @@ test('an account a live report found signed out comes back only with a later sna
   assert.deepEqual(files(), both);
 });
 
+test('an account a live report named without a usable limit still takes an older snapshot later', t => {
+  const network = ['--limits', '--omp-quotas', '--omp-quota-network'], recorded = ['--limits', '--omp-quotas'];
+  const report = (accountId) => ({ reports: [{ provider: 'anthropic', fetchedAt: now, metadata: { accountId }, limits: [] }] });
+  // By its id, or by its provider alone; Codex is signed out.
+  for (const accountId of ['made-up-claude-2', undefined]) {
+    const { dir, run, files } = fixture(t);
+    run(now, network, { live: report(accountId), history: 'fail' });
+    assert.deepEqual(files(), []);
+    run(now + minute, recorded);
+    assert.deepEqual(files(), [omp('claude', claude2)]);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, '.omp-published'), 'utf8'), RAW);
+  }
+});
+
 test('a signed-out account\'s file goes after a run that read omp, never after a failed one', t => {
   const { dir, run, files } = fixture(t);
   fs.mkdirSync(dir, { recursive: true });

@@ -1082,7 +1082,8 @@ function ompFile(r, trail) {
 // After a run that read omp, the files of accounts it no longer reports go; a failed run deletes
 // nothing. The live report leaves out an account that signed out. The record names it until its
 // snapshots are over 8 days old, so with recorded readings alone its file stays that long; after a
-// live report (`live` in .omp-published, when its run started) only a later snapshot brings it back.
+// live report (`live` in .omp-published: when its run started and the accounts it named, a provider
+// for one without an id) only a later snapshot brings back one it didn't name.
 // `clock`: the time now, read again after each command, since a live report is fetched while omp runs.
 async function ompQuotas(dir, home, customHome, network, clock) {
   const cmd = quotaCommand('omp', home, customHome);
@@ -1107,7 +1108,7 @@ async function ompQuotas(dir, home, customHome, network, clock) {
   if (now === null) return;
   const live = network ? await ompRun(cmd, ['usage', '--json']) : null;
   let got = ompLive(live, clock());
-  const answered = !!got;
+  const told = got && { at: now, named: [...got.seen, ...got.unsure] };
   // Live readings take their trail from the recorded ones too: one more bounded read, whose
   // failure only leaves the trail out.
   const doc = await ompRun(cmd, ['usage', '--history', '--json', '--days', '8']);
@@ -1122,10 +1123,9 @@ async function ompQuotas(dir, home, customHome, network, clock) {
     if (readJson(marker)?.[mode] !== now) return; // turned off meanwhile (ompOff()), maybe on again since
     const published = path.join(dir, '.omp-published'), last = readJson(published);
     if (last?.at > now && last.at <= clock()) return;
-    const known = last?.live <= now ? last.live : null;
-    const seenLive = answered ? now : known;
-    writeAtomic(published, { at: now, ...(seenLive && { live: seenLive }) });
-    ompPublish(dir, got, trails, clock, answered ? null : known);
+    const known = told ?? (last?.live?.at <= now && Array.isArray(last.live.named) ? last.live : null);
+    writeAtomic(published, { at: now, ...(known && { live: known }) });
+    ompPublish(dir, got, trails, clock, known);
   });
 }
 
@@ -1139,8 +1139,8 @@ function ompOff(dir) {
 }
 
 // Writes the files of what a run read (`got`), and removes those of accounts it didn't name.
-// `live`, for recorded readings: when omp last told who is signed in. An account without a file
-// since then was signed out, unless omp has recorded it later.
+// `live`: omp's last live report of who is signed in. An account it didn't name gets no file from
+// the record unless omp has recorded it later.
 function ompPublish(dir, got, trails, clock, live) {
   const keep = new Set();
   for (const [k, r] of got.readings) {
@@ -1151,7 +1151,7 @@ function ompPublish(dir, got, trails, clock, live) {
     const p = path.join(dir, name);
     // A recorded snapshot never replaces a newer live reading.
     const old = readJson(p);
-    if (!old && live && file.at <= live) continue;
+    if (!old && live && file.at <= live.at && !live.named.includes(k) && !live.named.includes(r.provider)) continue;
     const newer = old?.at > file.at && old.at <= clock();
     if (!newer && JSON.stringify(old) !== JSON.stringify(file)) writeAtomic(p, file);
   }
