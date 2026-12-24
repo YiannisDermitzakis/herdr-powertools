@@ -3534,7 +3534,7 @@ function claudeLimits(home) {
   const at = Math.round(st.mtimeMs);
   const top = claudeReading(c, at);
   const others = accountEntries(c.accounts).filter(([a, o]) => a !== nameOf(top) && Number.isFinite(o.at) && o.at <= at)
-    .map(([a, o]) => claudeReading({ ...o, ...(ACCT.test(o.acct) ? { plan: a } : { acct: a, plan: null }) }, o.at));
+    .map(([a, o]) => claudeReading({ ...o, ...(ACCT.test(o.acct) ? { plan: a } : { acct: a }) }, o.at));
   return { ...top, others };
 }
 
@@ -3558,9 +3558,10 @@ function claudeReading(c, at) {
     week = { pct: r.pct, resets, samples: r.samples, trail: [], restarts: [] };
   }
   // `obs` is the history step's (claudeWeek) and is taken out before printing. `acct` and `plan`:
-  // the account Claude Code is signed in to, as the bundled statusline helper found it.
+  // the account Claude Code is signed in to, as the bundled statusline helper found it. `plan` is
+  // null for a login that names no organization, and left out when the helper didn't look.
   const is = (d) => typeof d === 'string' && ACCT.test(d);
-  return { at, fiveHour, week, weeks: [], obs, ...(is(c.acct) && { acct: c.acct, ...(is(c.plan) && { plan: c.plan }) }) };
+  return { at, fiveHour, week, weeks: [], obs, ...(is(c.acct) && { acct: c.acct, ...((is(c.plan) || c.plan === null) && { plan: c.plan }) }) };
 }
 
 // The other accounts' readings (claudeLimits()'s `others`) as subscription sources, like a local
@@ -3769,21 +3770,23 @@ function codexLate(l, readings, now) {
 // accounts were recorded is the first account's, and a reading that names none joins the last's,
 // unless the cache holds that account's own beside it (signed out since): then it is kept nowhere.
 // History from before plans were recorded is its account's first plan's to be read, unless a
-// reading of the account still names no plan.
+// reading of the account still names no plan. That of a login that names no organization (`bare`,
+// `claudeBare` for the last account) is no plan's.
 function claudeWeek(l, limits) {
-  const state = () => JSON.stringify([l.claudeAcct, l.claudeAt, l.claudeWeeks, l.claudeChecks, l.claudeOthers]);
+  const state = () => JSON.stringify([l.claudeAcct, l.claudeAt, l.claudeBare, l.claudeWeeks, l.claudeChecks, l.claudeOthers]);
   const before = state();
-  const kept = new Map(accountEntries(l.claudeOthers).map(([a, e]) => [a, { at: e.at, weeks: plain(e.weeks), checks: plain(e.checks) }]));
+  const kept = new Map(accountEntries(l.claudeOthers).map(([a, e]) => [a, { at: e.at, bare: e.bare, weeks: plain(e.weeks), checks: plain(e.checks) }]));
   const history = (acct) => {
     if (!kept.has(acct)) kept.set(acct, { weeks: {}, checks: {} });
     return kept.get(acct);
   };
   let own = l.claudeAcct ?? '';
-  const last = { at: l.claudeAt, weeks: plain(l.claudeWeeks), checks: plain(l.claudeChecks) };
+  const last = { at: l.claudeAt, bare: l.claudeBare, weeks: plain(l.claudeWeeks), checks: plain(l.claudeChecks) };
   const { others = [] } = limits, all = [limits, ...others];
   if (own === '' && limits.acct) own = nameOf(limits);
   for (const { acct, plan } of all) {
     if (!plan || own === plan || kept.has(plan) || all.some((r) => r.acct === acct && !r.plan)) continue;
+    if ((own === acct ? last : kept.get(acct))?.bare) continue;
     if (own === acct) own = plan;
     else if (kept.has(acct)) {
       kept.set(plan, kept.get(acct));
@@ -3796,9 +3799,10 @@ function claudeWeek(l, limits) {
   const nobody = !limits.acct && others.some((o) => nameOf(o) === name);
   const key = claudeHistory(nobody ? { weeks: {}, checks: {} } : history(name), limits);
   for (const o of others) claudeHistory(history(nameOf(o)), o);
+  for (const r of all) if (r.acct && r.plan === null) history(r.acct).bare = true;
   const now = history(own);
   kept.delete(own);
-  Object.assign(l, { claudeAcct: own || undefined, claudeAt: now.at, claudeWeeks: now.weeks, claudeChecks: now.checks, claudeOthers: newestAccounts(kept) });
+  Object.assign(l, { claudeAcct: own || undefined, claudeAt: now.at, claudeBare: now.bare, claudeWeeks: now.weeks, claudeChecks: now.checks, claudeOthers: newestAccounts(kept) });
   return { key, changed: state() !== before };
 }
 
@@ -4037,7 +4041,7 @@ function extraWeeks(l, agy, quotas, now) {
 }
 
 const limitsState = (l) => ({
-  v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, claudeOthers: l.claudeOthers,
+  v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeBare: l.claudeBare, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, claudeOthers: l.claudeOthers,
   codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers, codexPast: l.codexPast,
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });

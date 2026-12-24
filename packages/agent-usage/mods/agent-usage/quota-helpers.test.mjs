@@ -295,6 +295,28 @@ test('Claude plans: another account\'s entry and history from before plans come 
   assert.deepEqual(Object.keys(saved().claudeOthers), [hash('made-up-b')]);
 });
 
+test('Claude plans: the history of a login that names no organization stays its own once its limits ended', t => {
+  // Last on the account itself, then with another account in between.
+  for (const between of [false, true]) {
+    const { home, cache, login, reply, poll, saved, read } = plans(t);
+    login();
+    reply('a', 60, 30, 1000);
+    poll();
+    if (between) {
+      fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'made-up-b' } }));
+      reply('a', 20, 10, 1500);
+      poll();
+    }
+    login('made-up-team');
+    reply('a', 10, 5, 2000);
+    const { accounts: _, ...ended } = read(); // the helper drops windows that ended
+    fs.writeFileSync(cache, JSON.stringify(ended));
+    assert.deepEqual(poll().limits.claude.week.trail.map(x => x[1]), [10]);
+    assert.equal(saved().claudeAcct, planOf('made-up-team'));
+    assert.deepEqual(saved().claudeOthers[ONE].weeks[week * 1000].map(x => x[1]), [60]);
+  }
+});
+
 test('Claude plans: a login that names no organization is not taken for a plan\'s', t => {
   const { login, reply, now, read } = plans(t);
   login();
