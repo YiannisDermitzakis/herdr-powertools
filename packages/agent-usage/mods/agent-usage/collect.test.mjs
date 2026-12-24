@@ -1629,6 +1629,24 @@ test('Codex weeks: a switch and back before any full collection loses neither ac
   assert.deepEqual(kept(), { now: [20, 80], others: { [h.digest('made-up-2')]: [5] } });
 });
 
+test('Codex weeks: a dev container\'s late replies reach the account it is signed in to, not the host\'s new one', (t) => {
+  const h = codexSwitchHome(t), cid = 'c'.repeat(64), docker = path.join(h.home, '.fake-docker');
+  const box = path.join(docker, cid, 'fs', 'home/vscode/.codex');
+  const full = (at) => run(h.home, ['--state', h.state, '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]);
+  const pcts = (weeks) => Object.values(weeks).flat().map((p) => p[1]);
+  put(path.join(docker, 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: true, user: 'vscode', labels: { 'devcontainer.local_folder': '/fixtures/c' } }]));
+  const one = h.signIn('made-up-1');
+  signCodex(box, 'made-up-1');
+  h.rollout('a', 20, one - 2 * 3_600_000);
+  full(one + 1000);
+  h.rollout('box', 80, one - 3_600_000, path.join(box, 'sessions/2026/12/20'));
+  const two = h.signIn('made-up-2');
+  h.rollout('b', 5, Math.ceil(two) + 5);
+  full(two + 60_000);
+  assert.deepEqual(pcts(h.saved().codexWeeks), [5]);
+  assert.deepEqual(pcts(h.saved().codexOthers[h.digest('made-up-1')].weeks), [20, 80]);
+});
+
 test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
   const h = codexSwitchHome(t);
   const poll = (at, state = ['--state', h.state]) => run(h.home, [...state, '--limits', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).codexLogin;

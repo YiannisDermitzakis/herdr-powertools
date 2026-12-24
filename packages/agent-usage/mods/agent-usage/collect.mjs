@@ -3553,6 +3553,7 @@ function joinCodexWeeks(weeks, windows, now) {
 // Joins the host transcripts' readings from before the switch to the account signed in now to the
 // weeks of the account signed in at their time (`codexPast`): the full collection before a switch
 // can be older than that account's last replies. One switched back to has them in the weeks in use.
+// A dev container's reading joins the kept account it names, whatever its time.
 // → whether `l` changed
 function codexLate(l, readings, now) {
   const past = codexPast(l);
@@ -3560,7 +3561,8 @@ function codexLate(l, readings, now) {
   for (const acct of new Set(past.map((p) => p[0]))) {
     const weeks = acct === l.codexAcct ? l.codexWeeks : plain(l.codexOthers)[acct]?.weeks;
     if (!weeks || typeof weeks !== 'object') continue; // no longer among those kept
-    const theirs = readings.filter((x) => x.host && past.some(([a, from, to]) => a === acct && x.ts >= (from ?? -Infinity) && x.ts < to));
+    const theirs = readings.filter((x) => (x.acct ? x.acct === acct
+      : x.host && past.some(([a, from, to]) => a === acct && x.ts >= (from ?? -Infinity) && x.ts < to)));
     if (joinCodexWeeks(weeks, codexResult(theirs, now).codexWindows, now).changed) changed = true;
   }
   return changed;
