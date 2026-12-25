@@ -31,7 +31,7 @@ function mount(shown, props = {}) {
     panelTools: () => ({ buttons: [], enabled: new Set() }), goodie: () => null, toggleSidebar() {},
     spaces: () => [{ id: "other", tabs: [{ id: "elsewhere" }] }, { id: "s1", active: true, tabs: shown }],
     props: () => props, panes: () => [], theme: () => ({ background: "#111111", foreground: "#ffffff" }), settings: () => ({ zoom: 1 }),
-    shared: () => null, layout: () => null, checking: () => true, focused: () => null, closeOverlay() {},
+    shared: () => null, layout: () => null, keys: () => [], checking: () => true, focused: () => null, closeOverlay() {},
     openOverlay: overlay => overlays.push(overlay), run: (...command) => commands.push(command),
     localStorage: { getItem: () => null, setItem() {} },
   });
