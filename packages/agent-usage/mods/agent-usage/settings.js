@@ -32,6 +32,7 @@ export default class UsageSettings {
     this.guide = false;
     this.setup = null;
     this.linking = null;
+    this.naming = null;
     this.handle.focus();
     cx.notify();
   }
@@ -40,6 +41,7 @@ export default class UsageSettings {
     if (this.tab === "forecast" && this.forecast?.day != null) this.forecast.cancel(cx);
     else if (this.guide) this.guide = false;
     else if (this.linking) this.linking = null;
+    else if (this.naming) this.naming = null;
     else if (this.setup) this.setup = null;
     else return false;
     this.handle.focus();
