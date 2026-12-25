@@ -3,6 +3,7 @@ import { appHome, home, run, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn } from "./usage-agents.js";
 import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
+import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
 
 function change(key, id, value) {
@@ -37,21 +38,21 @@ function nameControls(view, t, id, account, name, prefs) {
   const own = accountName(prefs.names, account);
   const done = cx => { view.naming = null; view.handle?.focus(); cx.notify(); };
   const naming = view.naming;
-  if (naming?.id !== id || naming.key !== account.key) {
+  if (naming?.id !== id) {
     return [button(t, "name-" + id, own ? "Rename…" : "Name…", cx => {
-      const field = InputState.new({ value: own ?? "", placeholder: "Work" });
+      const field = InputState.new({ value: own ?? "", placeholder: "Name" });
       const save = cx => { saveName(view.naming.account, field.value()); done(cx); };
       field.on("submit", (_e, cx) => save(cx));
       view.naming = { id, key: account.key, account, field, save };
       field.focus();
       cx.notify();
-    }).accessibility_label((own ? "Rename the account of " : "Name the account of ") + name)];
+    }).accessibility_label(`${own ? "Rename" : "Name"} ${name}…`)];
   }
   naming.account = account; // Its `bare` can change while the field is open, as plans come and go.
   return [v_flex().w(150).child(input(t, naming.field)),
-    button(t, "name-save-" + id, "Save", naming.save, null, true),
     ...(own ? [button(t, "name-remove-" + id, "Remove name", cx => { saveName(account, ""); done(cx); })] : []),
-    button(t, "name-cancel-" + id, "Cancel", done)];
+    button(t, "name-cancel-" + id, "Cancel", done),
+    button(t, "name-save-" + id, "Save", naming.save, null, true)];
 }
 
 function age(at, now) {
@@ -80,8 +81,10 @@ function scheduleCheckDeadline(view, cx, now) {
   });
 }
 
-function checkStatus(online, enabled, masked, now) {
-  if (shared(online.key) !== true) return "Online checks off.";
+// "" while online checks are off: the switch beside it says so. `failed` gets the lines about a
+// check that failed.
+function checkStatus(online, enabled, masked, now, failed = []) {
+  if (shared(online.key) !== true) return "";
   if (!enabled) return "Online checks are paused.";
   const checks = (shared(ONLINE_CHECKS) ?? []).filter(c => c.id === online.id);
   if (!checks.length) return "Online checks on. Open Agent Usage and press R for the first check.";
@@ -92,7 +95,9 @@ function checkStatus(online, enabled, masked, now) {
     const pending = c.ok == null && now - c.started < CHECK_DEADLINE;
     if (!pending && !c.signedOut) retry = true;
     const status = pending ? "Checking…" : (c.signedOut ? "Signed out · checked" : c.ok == null ? "Check interrupted" : "No quota returned") + " " + age(c.started, now);
-    return `${host} · ${status}${c.success ? " · last success " + age(c.success, now) : ""}`;
+    const line = `${host} · ${status}${c.success ? " · last success " + age(c.success, now) : ""}`;
+    if (!pending && !c.signedOut) failed.push(line);
+    return line;
   });
   // What the person installs and signs in to: for these two, `method` is the command that is run.
   const program = { agy: online.name, mistral: online.name + " CLI" }[online.id] ?? online.method;
@@ -110,7 +115,7 @@ function linkPage(view, t, source, targets, cache, prefs, name) {
     .child(h_flex().child(button(t, "back-subscriptions", "Back to subscriptions", back)));
   const { id, cacheTarget } = view.linking;
   if (!source || !targets.length || (isCli(id) && cacheTarget !== copilotTarget(cache))) {
-    return page.child(caption(t, "The available sources changed. Go back and check the accounts again."));
+    return page.child(caption(t, "The available sources changed. Go back and check the accounts again.", t.ansi1));
   }
   page.child(section(t, "Link " + name(id),
     "Choose a subscription only if you’ve confirmed it uses the same account. Each window uses the freshest available reading. The combined quota has no project estimates."));
@@ -170,6 +175,9 @@ export function subscriptionSettings(view, t, cx) {
   const known = rowAccounts(native, quotas, groups), accountOf = accountReader(native, quotas);
   // Each source says which app it is, also under a name its account has.
   const name = id => subscriptionName(id, prefs.masked, accountName(prefs.names, known.get(id) ?? accountOf(sources.get(id))));
+  // The field closes when its row is another account's now, or names are hidden: Escape then has
+  // nothing to go back from (settings.js, hasStep()).
+  if (view.naming && (prefs.masked || known.get(view.naming.id)?.key !== view.naming.key)) view.naming = null;
   const naming = id => nameControls(view, t, id, known.get(id), name(id), prefs);
   const destination = id => {
     const saved = prefs.links[id];
@@ -227,7 +235,7 @@ export function subscriptionSettings(view, t, cx) {
       .map(r => r?.resets).filter(Boolean);
     const expired = resets.length && resets.every(time => time <= now);
     const online = ONLINE_QUOTAS.find(q => q.id === a.id);
-    const actions = [];
+    const actions = [], failed = [];
     const enabled = agentOn(shared, a.id);
     let detail = !enabled ? "To read this agent, turn it on in Collection." : a.limit;
     if (online) {
@@ -240,7 +248,8 @@ export function subscriptionSettings(view, t, cx) {
       if (enabled && a.id === "copilot" && cache?.at) {
         detail = `${cacheTarget ? "Cache" : "Session reading"} · ${hostName(cache.cacheMachine, prefs.masked)}`;
       }
-      detail += "\n" + checkStatus(online, enabled, prefs.masked, now);
+      const status = checkStatus(online, enabled, prefs.masked, now, failed);
+      if (status) detail += "\n" + status;
       if (a.id === "mistral" && prefs.mistralSignedOut) {
         actions.push(button(t, "mistral-login", "Log in", () => {
           run("overlay.close"); // This dialog would cover the sign-in.
@@ -253,7 +262,7 @@ export function subscriptionSettings(view, t, cx) {
     if (expired) detail += "\nWaiting for a new reading after reset.";
     if (incoming.has(a.id)) detail += "\n" + combined(a.id);
     actions.push(...naming(a.id), visibility(a.id));
-    subs.child(row(t, accountName(prefs.names, known.get(a.id)) ? name(a.id) : online?.name ?? a.name, detail, controls(actions), a.id));
+    subs.child(row(t, accountName(prefs.names, known.get(a.id)) ? name(a.id) : online?.name ?? a.name, detail, controls(actions), a.id, failed));
     if (a.id === "claude") for (const { id } of prefs.claudeSources) {
       if (id !== "claude") subs.child(row(t, name(id), "Separate weekly limit from Claude Code.", controls([visibility(id)]), id));
     }
@@ -261,7 +270,7 @@ export function subscriptionSettings(view, t, cx) {
   const accounts = section(t, "Additional sources",
     (simple ? "To refresh local limits, open Agent Usage and press R." : "To refresh, press R in Agent Usage.") +
       " Sources that name their account merge with the same account by themselves. Link others only for the same account.");
-  if (!sources.size) accounts.child(caption(t, "No additional readings yet. For Pi, send a message after setup. Some replies contain no limits."));
+  if (!sources.size) accounts.child(C.message(t, "No additional readings yet. For Pi, send a message after setup. Some replies contain no limits."));
   for (const [id, q] of sources) {
     const saved = prefs.links[id];
     const self = saved === id;
