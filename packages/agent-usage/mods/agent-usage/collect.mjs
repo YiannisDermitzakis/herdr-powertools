@@ -4119,8 +4119,10 @@ function extraWeeks(l, agy, quotas, now) {
       if (entry.at > q.at) continue; // An overlapping poll already saved a newer reading.
       // Another known account under the same slugs: its history starts over, so no trail or week
       // of the account before is shown for it. A reading or entry with no digest keeps the trail.
-      if (q.acct && entry.acct && entry.acct !== q.acct) entry = store[key] = { weeks: {}, samples: {} };
-      if (q.acct) entry.acct = q.acct;
+      // Another plan of the account is another limit too.
+      const other = name => q[name] && entry[name] && entry[name] !== q[name];
+      if (other('acct') || other('plan')) entry = store[key] = { weeks: {}, samples: {} };
+      for (const name of ['acct', 'plan']) if (q[name]) entry[name] = q[name];
       entry.at = q.at;
       sampledWeek(entry.weeks, entry.samples, q, now);
     }

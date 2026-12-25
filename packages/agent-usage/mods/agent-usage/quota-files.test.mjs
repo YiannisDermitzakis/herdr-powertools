@@ -162,6 +162,21 @@ test('another known account under the same slugs starts the imported history ove
   assert.equal(read(30, 3).week.pct, 5);
 });
 
+test('another plan of the account under the same slugs starts the imported history over', t => {
+  const { put, run } = fixture(t);
+  const acct = 'a1'.repeat(32), p = 'b2'.repeat(32), q = 'c3'.repeat(32);
+  const read = (offset, pct, ids) => {
+    const at = now + offset * minute;
+    put('pi.json', { ...quota, at, ...ids, week: { ...quota.week, pct } });
+    return run(at, '--limits').quotas[0].week;
+  };
+  assert.equal(read(0, 80, { acct, plan: p }).pct, 80);
+  assert.deepEqual(read(10, 5, { acct, plan: q }).trail, [[now + 10 * minute, 5]]);
+  // The account left out, or the plan: the same history goes on and holds the higher reading.
+  assert.equal(read(20, 3, { plan: q }).pct, 5);
+  assert.equal(read(30, 3, { acct }).pct, 5);
+});
+
 test('a file\'s week.trail joins its history by the trail rules; a bad one drops only itself', t => {
   const { put, run } = fixture(t);
   const hour = 60 * minute, resets = now + 5 * day; // the window started two days ago
