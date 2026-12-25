@@ -1714,6 +1714,30 @@ test("the sidebar and the dashboard show the same names, also from a restored sn
   assert.ok(drawn(mod).includes("Claude · Studio week"));
 });
 
+test("a Claude row with only a five-hour reading and no account doesn't take a source's name", async () => {
+  const other = { ...pi, source: "omp", account: "aaa", acct: acct(1) };
+  const doc = { rows: [], quotas: [other], limits: { claude: { at: now, week: null, fiveHour: claude.fiveHour } } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Work" } };
+  const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const { weeks } = mod.reading();
+  assert.deepEqual([weeks.claude.label, weeks[quotaId(other)].label], [undefined, "Claude · Work"]);
+});
+
+test("a name saved after the other plan went also replaces the account's earlier name", () => {
+  const second = { ...pi, account: "second", acct: acct(1), plan: acct(4) };
+  const limitsOf = quotas => ({ at: now, claude: { at: now, pct: 38, resets, acct: acct(1), plan: acct(3) }, quotas });
+  const state = { "agent-usage.limits": limitsOf([second]), [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Old" } };
+  const viewState = {};
+  const { details, click } = settingsPanel(state, viewState);
+  click("name-claude");
+  assert.ok(!details.has("Claude · Old"));
+  state["agent-usage.limits"] = limitsOf([]);
+  click("name-save-claude");
+  assert.equal(state[ACCOUNT_NAMES], null);
+});
+
 test("Settings names an account, renames it and takes the name away, by the plan once it is known", () => {
   const omp = { ...pi, source: "omp", account: "aaa", acct: acct(1), plan: acct(3) };
   const plain = { ...pi, account: "plain" };

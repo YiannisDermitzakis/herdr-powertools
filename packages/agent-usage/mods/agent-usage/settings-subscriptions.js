@@ -40,13 +40,14 @@ function nameControls(view, t, id, account, name, prefs) {
   if (naming?.id !== id || naming.key !== account.key) {
     return [button(t, "name-" + id, own ? "Rename…" : "Name…", cx => {
       const field = InputState.new({ value: own ?? "", placeholder: "Work" });
-      const save = cx => { saveName(account, field.value()); done(cx); };
+      const save = cx => { saveName(view.naming.account, field.value()); done(cx); };
       field.on("submit", (_e, cx) => save(cx));
-      view.naming = { id, key: account.key, field, save };
+      view.naming = { id, key: account.key, account, field, save };
       field.focus();
       cx.notify();
     }).accessibility_label((own ? "Rename the account of " : "Name the account of ") + name)];
   }
+  naming.account = account; // Its `bare` can change while the field is open, as plans come and go.
   return [v_flex().w(150).child(input(t, naming.field)),
     button(t, "name-save-" + id, "Save", naming.save, null, true),
     ...(own ? [button(t, "name-remove-" + id, "Remove name", cx => { saveName(account, ""); done(cx); })] : []),

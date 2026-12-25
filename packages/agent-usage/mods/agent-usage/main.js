@@ -1117,11 +1117,12 @@ export default class Usage extends View {
       if (id === "mistral" && !prefs.mistralOnline) { delete weeks[id]; continue; }
       weeks[id] = linkedViewAt(weeks[id], wallTime);
     }
-    // The owner's names for the accounts, as the sidebar shows them. An expired week is still a
-    // reading: it keeps the row from taking a source's account (sourceGroups()).
+    // The owner's names for the accounts, as the sidebar shows them. An expired week or a
+    // five-hour window alone is still a reading: it keeps the row from taking a source's account
+    // (sourceGroups()).
     const own = id => {
       const w = s?.weeks?.[id], pct = w?.pct ?? (w?.stale ? 0 : null);
-      return { acct: s?.acct?.[id], week: { pct } };
+      return { acct: s?.acct?.[id], week: { pct }, fiveHour: w?.fiveHour };
     };
     const native = { claude: { ...own("claude"), plan: s?.acct?.claudePlan },
       codex: { ...own("codex"), fiveHour: codexFiveHour([s?.codex?.primary, s?.codex?.secondary], now) } };
