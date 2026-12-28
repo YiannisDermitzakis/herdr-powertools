@@ -10,7 +10,7 @@ import * as reduce from "./reduce.js";
 import { HOUR_MS, WEEK_MS } from "./pace.js";
 import { byDanger, limitBlock, verdict, widgetRows } from "./limits.js";
 import * as rules from "./model-rules.js";
-import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt } from "./subscriptions.js";
 
 const source = name => new URL(name, import.meta.url);
 const dashboard = "agent-usage.limits";
@@ -56,7 +56,7 @@ test("the widget applies switches on redraw and ignores a poll for the old selec
 test("publishing limits preserves disabled quotas and OpenCode uses a tinted icon", () => {
   let limits = { at: 1, claude: { pct: 12 } };
   const glyph = { text_color(color) { this.color = color; return this; }, w() { return this; }, h() { return this; }, flex_none() { return this; } };
-  const { publishLimits } = functionsFrom(source("glance.js"), { QUOTA_AGENTS, shared: () => limits,
+  const { publishLimits } = functionsFrom(source("glance.js"), { QUOTA_AGENTS, collectedAt, shared: () => limits,
     setShared: (_key, next) => { limits = next; } }, ["publishLimits"]);
   const { agentIcon } = functionsFrom(source("usage-icon.js"), { AGENTS, theme: () => ({ foreground: "#abc" }),
     image: path => { glyph.path = path; return glyph; }, svg: path => { glyph.path = path; return glyph; } }, ["agentIcon"]);

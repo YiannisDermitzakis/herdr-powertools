@@ -223,13 +223,14 @@ test('a trail an older version took from another plan stays too, also its points
   const acct = 'a1'.repeat(32), a = 'b2'.repeat(32), b = 'c3'.repeat(32), hour = 60 * minute;
   const first = now + 2 * day, second = now + 6 * day;
   const early = [[now - 2 * hour, 10], [now - hour, 20]], late = [now + 4 * hour, 30];
-  for (const later of [second, first]) {
+  // `same`: plan A had one of plan B's points in its own week, the same reading at the same time.
+  for (const [later, same] of [[second], [first], [second, true]]) {
     const { state, put, run } = fixture(t);
-    const read = (at, pct, plan, resets) => {
-      put('pi.json', { ...quota, at, acct, plan, week: { pct, resets } });
+    const read = (at, pct, plan, resets, trail) => {
+      put('pi.json', { ...quota, at, acct, plan, week: { pct, resets, ...(trail && { trail }) } });
       return run(at, '--limits').quotas[0];
     };
-    read(now, 80, a, first);
+    read(now, 80, a, first, same && [early[1]]);
     // What the version before plans saves for plan B's 30% with its morning's trail: a week of
     // its own, or plan A's week with the 30% held as a drop not yet confirmed.
     const file = path.join(state, 'limits.json');

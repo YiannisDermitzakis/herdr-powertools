@@ -4106,13 +4106,20 @@ function agyGroupHistory(weeks, samples, buckets, reading, now) {
   for (const k of Object.keys(samples)) if (!weeks[k] || Number(k) <= now) delete samples[k];
 }
 
-// Every point of an imported history, each once, as text ("ms,pct").
-const historyPoints = (entry) => [...new Set([entry.weeks, entry.samples].flatMap((map) => Object.values(map).flatMap(pairs)).map(String))];
+// Every point of an imported history, each once, as text ("ms,pct") by the reset of its week.
+function historyPoints(entry) {
+  const points = {};
+  for (const map of [entry.weeks, entry.samples]) for (const [k, list] of Object.entries(map)) {
+    points[k] = [...new Set([...(points[k] ?? []), ...pairs(list).map(String)])];
+  }
+  return points;
+}
 
-// Take these points out of an imported history (changed in place).
+// Take these points out of an imported history (changed in place). Two limits can have the same
+// reading at the same time, so only out of their own week, whose reset may have moved a little.
 function dropPoints(entry, points) {
-  const gone = new Set(points);
   for (const map of [entry.weeks, entry.samples]) for (const k of Object.keys(map)) {
+    const gone = new Set(Object.keys(points).filter((w) => Math.abs(w - k) <= CODEX_JITTER_MS).flatMap((w) => points[w]));
     map[k] = pairs(map[k]).filter((p) => !gone.has(String(p)));
     if (!map[k].length) delete map[k];
   }

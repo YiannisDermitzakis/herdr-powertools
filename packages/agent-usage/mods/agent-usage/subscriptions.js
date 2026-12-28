@@ -552,6 +552,9 @@ export function quotaFlags(agents, prefs, local = true) {
 // deletion) before the dashboard, and only polls the CLI on this computer.
 export const POLL_SOURCES = "agent-usage.pollSources";
 export const ONLINE_CHECKS = "agent-usage.onlineChecks";
+// When a dashboard collection last read this agent: one with the agent off keeps the reading
+// from before it. A poll settled at the same time or later stands, in the sidebar and here.
+export const collectedAt = (limits, id) => limits.readAt?.[id] ?? limits.at ?? 0;
 export function settingsSources(shared) {
   const limits = { ...shared("agent-usage.limits") };
   const poll = shared(POLL_SOURCES);
@@ -561,13 +564,11 @@ export function settingsSources(shared) {
     limits.quotasAt = poll.quotasAt;
     limits.quotas = poll.quotas;
   }
-  // The sidebar's Claude reading stands as it is, account (or none) and all, so Settings groups
-  // and names the row on screen, also without a dashboard. A poll that found none on this computer
-  // says nothing about a connected machine's: the collected one stays, as in the sidebar.
-  if (poll.claude && poll.claudeAt > (limits.at ?? 0)) limits.claude = poll.claude;
-  // Its Codex reading stands the same way: after a login switch the last collection's
-  // is the account's before.
-  if (poll.codexAt > (limits.at ?? 0)) limits.codex = poll.codex;
+  // The sidebar's Claude and Codex readings stand as they are, account (or none) and all, so
+  // Settings groups and names the row on screen, also without a dashboard or after a login switch.
+  // A poll that found none on this computer says nothing about a connected machine's: the
+  // collected one stays, as in the sidebar.
+  for (const id of ["claude", "codex"]) if (poll[id] && poll[id + "At"] >= collectedAt(limits, id)) limits[id] = poll[id];
   const scanAt = limits.scanAt ?? limits.at ?? 0;
   if (poll.cacheAt > (limits.cacheAt ?? scanAt)) {
     // A changed or removed local cache supersedes that cache even if the

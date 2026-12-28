@@ -28,7 +28,7 @@ import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, limitRow
 import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import { QUOTA_AGENTS, quotaAgentsOn } from "./usage-agents.js";
-import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral } from "./subscriptions.js";
+import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral } from "./subscriptions.js";
 import { WEEK_MS } from "./pace.js";
 import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
@@ -138,7 +138,12 @@ export function publishLimits(s) {
     limits.cacheAt = previous.cacheAt;
   }
   // Keep the last reading across off/on, including limits collected on other machines.
-  for (const { id } of QUOTA_AGENTS) if (!s.agents.includes(id)) limits[id] = previous?.[id] ?? null;
+  limits.readAt = {};
+  for (const { id } of QUOTA_AGENTS) {
+    const read = s.agents.includes(id);
+    limits.readAt[id] = read ? s.at : previous ? collectedAt(previous, id) : 0;
+    if (!read) limits[id] = previous?.[id] ?? null;
+  }
   setShared(DASHBOARD_LIMITS, limits);
 }
 
@@ -263,8 +268,9 @@ export default class Glance {
     this.dashboardAt = update.at;
     // A poll that read Claude or Codex after this collection did, and settled first, stands:
     // settingsSources() has the same rule, so Settings names the account of the row shown here.
-    if (update.at >= this.claudeAt && (!this.reading || !update.agents || update.agents.includes("claude"))) this.reading = update.claude;
-    if (!this.codex || ((!update.agents || update.agents.includes("codex")) && update.at >= this.codexAt)) {
+    const read = id => !update.agents || update.agents.includes(id);
+    if (!this.reading || (read("claude") && update.at > this.claudeAt)) this.reading = update.claude;
+    if (!this.codex || (read("codex") && update.at > this.codexAt)) {
       this.codex = update.codex;
       this.codexAt = update.at;
     }
