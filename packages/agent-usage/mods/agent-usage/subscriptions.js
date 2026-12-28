@@ -561,15 +561,11 @@ export function settingsSources(shared) {
     limits.quotasAt = poll.quotasAt;
     limits.quotas = poll.quotas;
   }
-  // The sidebar's poll knows Claude's account without a dashboard: a stand-in row with only
-  // the account, so Settings groups sources as the sidebar does. The collected reading of another
-  // account is never given this one: the stand-in replaces it.
-  if (poll.acctAt > (limits.at ?? 0)) {
-    const acct = poll.claudeAcct ?? undefined, plan = poll.claudePlan ?? undefined;
-    if (!acct) limits.claude = limits.claude && { ...limits.claude, acct, plan };
-    else if (limits.claude?.acct !== acct || (limits.claude.plan ?? undefined) !== plan) limits.claude = { acct, ...(plan && { plan }) };
-  }
-  // Its Codex reading stands as it is, account and all: after a login switch the last collection's
+  // The sidebar's Claude reading stands as it is, account (or none) and all, so Settings groups
+  // and names the row on screen, also without a dashboard. A poll that found none on this computer
+  // says nothing about a connected machine's: the collected one stays, as in the sidebar.
+  if (poll.claude && poll.claudeAt > (limits.at ?? 0)) limits.claude = poll.claude;
+  // Its Codex reading stands the same way: after a login switch the last collection's
   // is the account's before.
   if (poll.codexAt > (limits.at ?? 0)) limits.codex = poll.codex;
   const scanAt = limits.scanAt ?? limits.at ?? 0;

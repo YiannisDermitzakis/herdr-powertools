@@ -590,9 +590,34 @@ test("the poll keeps each built-in reading's account: Claude's from the limits s
   assert.equal(settingsSources(k => state[k]).claude.acct, acct(3));
   // An older collected reading of another account is never given the poll's account.
   state[dashboard] = { ...state[dashboard], claude: { pct: 61, resets: now + WEEK_MS, at: now - 1000, acct: acct(1) } };
-  assert.deepEqual(settingsSources(k => state[k]).claude, { acct: acct(3) });
-  state[dashboard].claude.acct = acct(3);
-  assert.equal(settingsSources(k => state[k]).claude.pct, 61);
+  const { pct, acct: named } = settingsSources(k => state[k]).claude;
+  assert.deepEqual([pct, named], [30, acct(3)]);
+});
+
+test("Settings takes the Claude reading the sidebar shows: a connected machine's, one without an account, and until a newer collection", async () => {
+  const start = Date.now(), acct = n => String(n).repeat(64), resets = start + WEEK_MS;
+  const omp = { provider: "claude", source: "omp", account: "b", acct: acct(2), at: start, week: { pct: 34, resets } };
+  const collected = at => ({ at, claude: { at, pct: 61, resets, samples: [], fiveHour: null, weekMachine: "office", acct: acct(1) } });
+  const poll = async (state, claude, quotas = []) => {
+    Object.assign(state, { "agent-usage.codex": false, "agent-usage.copilot": false, [OMP_QUOTAS]: false });
+    const { mod, cx } = widget(state, { exec: async () => ({ code: 0, stdout: JSON.stringify({ at: start, quotasAt: start, quotas, limits: { claude } }) }) });
+    await mod.look(cx, true, true);
+    const both = () => [mod.reading, settingsSources(k => state[k]).claude].map(r => [r?.pct ?? null, r?.fiveHour?.pct ?? null, r?.acct ?? null]);
+    return { mod, cx, both, publish: at => { state[dashboard] = collected(at); mod.syncDashboard(Date.now()); return both(); } };
+  };
+  // No reading on this computer: the scan's, from a connected machine, keeps its account.
+  const remote = await poll({ [dashboard]: collected(start - 1000) }, null);
+  assert.deepEqual(remote.both(), [[61, null, acct(1)], [61, null, acct(1)]]);
+  // Before any scan the first one shows at once, whenever it was made.
+  const none = await poll({}, null);
+  assert.deepEqual(none.publish(start - 1000), [[61, null, acct(1)], [61, null, acct(1)]]);
+  // Only a five-hour reading, without an account: a row of its own beside a source that names one.
+  const five = await poll({}, { at: start, week: null, fiveHour: { pct: 12, resets: start + HOUR_MS } }, [omp]);
+  assert.deepEqual(five.both(), [[null, 12, null], [null, 12, null]]);
+  assert.deepEqual(five.mod.render(five.cx).map(r => r.agent).sort(), ["claude", quotaId(omp)].sort());
+  // A scan from before the poll that is published after it: the poll's stands in both.
+  assert.deepEqual(five.publish(start - 1000), [[null, 12, null], [null, 12, null]]);
+  assert.deepEqual(five.publish(Date.now() + 1000), [[61, null, acct(1)], [61, null, acct(1)]]);
 });
 
 test("after a Codex login switch the session file's reading is the new login's, never the last collection's account", async () => {

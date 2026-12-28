@@ -4106,10 +4106,14 @@ function agyGroupHistory(weeks, samples, buckets, reading, now) {
   for (const k of Object.keys(samples)) if (!weeks[k] || Number(k) <= now) delete samples[k];
 }
 
-// Take every point up to `at` out of an imported history (changed in place).
-function dropUntil(entry, at) {
+// Every point of an imported history, each once, as text ("ms,pct").
+const historyPoints = (entry) => [...new Set([entry.weeks, entry.samples].flatMap((map) => Object.values(map).flatMap(pairs)).map(String))];
+
+// Take these points out of an imported history (changed in place).
+function dropPoints(entry, points) {
+  const gone = new Set(points);
   for (const map of [entry.weeks, entry.samples]) for (const k of Object.keys(map)) {
-    map[k] = pairs(map[k]).filter(([ts]) => ts > at);
+    map[k] = pairs(map[k]).filter((p) => !gone.has(String(p)));
     if (!map[k].length) delete map[k];
   }
 }
@@ -4128,17 +4132,18 @@ function extraWeeks(l, agy, quotas, now) {
       // Another known account under the same slugs: its history starts over, so no trail or week
       // of the account before is shown for it. A reading or entry with no digest keeps the trail.
       // Another plan of the account is another limit too. A version from before plans were told
-      // apart leaves `plan` as it is and adds the readings of any plan: `planAt` is the last
-      // reading taken with `plan` in mind, so a later `at` is that version's. What it added may be
-      // the new plan's and stays; only what was the plan's before goes.
+      // apart leaves `plan` as it is and adds the readings of any plan: `planned` is the history
+      // as of the last reading taken with `plan` in mind, so a later `at` is that version's. What
+      // it added may be the new plan's and stays, also a trail of points older than that reading;
+      // only the points that were the plan's before go.
       const other = name => q[name] && entry[name] && entry[name] !== q[name];
-      const older = entry.at > entry.planAt;
+      const older = entry.at > entry.planned?.at;
       if (other('acct') || (other('plan') && !older)) entry = store[key] = { weeks: {}, samples: {} };
-      else if (other('plan')) dropUntil(entry, entry.planAt);
+      else if (other('plan')) dropPoints(entry, entry.planned.points);
       for (const name of ['acct', 'plan']) if (q[name]) entry[name] = q[name];
-      if (q.plan || (entry.plan && !older)) entry.planAt = q.at;
       entry.at = q.at;
       sampledWeek(entry.weeks, entry.samples, q, now);
+      if (q.plan || (entry.plan && !older)) entry.planned = { at: q.at, points: historyPoints(entry) };
     }
     // Bound state even when an integration changes its account slug on every refresh.
     for (const key of Object.keys(store).sort((a, b) => store[b].at - store[a].at).slice(QUOTA_FILES * 2)) delete store[key];

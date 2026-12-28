@@ -148,6 +148,7 @@ export default class Glance {
     this.onStart = onStart;
     this.hasDialog = hasDialog;
     this.reading = null;   // Claude's limits and the time of their reading
+    this.claudeAt = 0;     // the poll that settled on this computer's own; 0: the collection's
     this.codex = null;     // { week, short }: the session file's or the snapshot's, by codexPick
     this.codexKeep = {}; // codexPick's held readings and resets, keyed by "week" or duration in ms
     this.codexAt = 0;
@@ -195,7 +196,8 @@ export default class Glance {
   // The sidebar and Settings use the same winner when a full scan overlaps
   // a local poll. An empty successful scan counts, a failed one does not.
   // `codex`: the Codex reading this poll shows ({ at, reading }), undefined when it settled none.
-  publishSources(doc, now, onlineCopilot, codex) {
+  // `claude`: the same for Claude, with a null reading when the collection's is shown.
+  publishSources(doc, now, onlineCopilot, codex, claude) {
     const next = { ...shared(POLL_SOURCES) };
     const at = doc?.quotasAt ?? doc?.at ?? now;
     if (doc && at >= (next.quotasAt ?? 0)) {
@@ -207,15 +209,12 @@ export default class Glance {
       next.cacheAt = cacheAt;
       next.copilot = doc.limits.copilot;
     }
-    // Claude's account as this poll read it, for Settings to group by without a dashboard.
-    const claude = doc?.limits?.claude;
-    if (claude !== undefined && this.enabled.includes("claude") && at >= (next.acctAt ?? 0)) {
-      next.acctAt = at;
-      next.claudeAcct = claude?.acct ?? null;
-      next.claudePlan = claude?.plan ?? null;
-    }
-    // Codex's reading is the sidebar's own (readCodex()), also without a collector reply. Settings
+    // Claude's and Codex's readings are the sidebar's own, also without a collector reply. Settings
     // names the account of the row that is shown, not the last collection's.
+    if (claude && claude.at >= (next.claudeAt ?? 0)) {
+      next.claudeAt = claude.at;
+      next.claude = claude.reading;
+    }
     // `at` is when it was settled, as for this.codexAt: a poll that didn't read Codex again must
     // not pass an older reading for newer than a collection's.
     if (codex && codex.at >= (next.codexAt ?? 0)) {
@@ -231,7 +230,7 @@ export default class Glance {
     if (mistral?.at > (next.mistral?.at ?? 0) && quotaPrefs(shared).mistralOnline) {
       next.mistral = { at: mistral.at, ...mistral.month };
     }
-    if (doc || onlineCopilot || codex) setShared(POLL_SOURCES, next);
+    if (doc || onlineCopilot || codex || claude) setShared(POLL_SOURCES, next);
     this.syncSources(settingsSources(shared));
   }
 
@@ -262,9 +261,9 @@ export default class Glance {
     const update = shared(DASHBOARD_LIMITS);
     if (!update || update.at <= this.dashboardAt) return false;
     this.dashboardAt = update.at;
-    if (!this.reading || !update.agents || update.agents.includes("claude")) this.reading = update.claude;
-    // A poll that read Codex after this collection did, and settled first, stands: settingsSources()
-    // has the same rule, so Settings names the account of the row shown here.
+    // A poll that read Claude or Codex after this collection did, and settled first, stands:
+    // settingsSources() has the same rule, so Settings names the account of the row shown here.
+    if (update.at >= this.claudeAt && (!this.reading || !update.agents || update.agents.includes("claude"))) this.reading = update.claude;
     if (!this.codex || ((!update.agents || update.agents.includes("codex")) && update.at >= this.codexAt)) {
       this.codex = update.codex;
       this.codexAt = update.at;
@@ -325,32 +324,36 @@ export default class Glance {
       this.prefs.claudeSources = sources.claudeSources;
       this.prefs.codexSources = sources.codexSources;
       this.prefs.mistralSignedOut = sources.mistralSignedOut;
-      // A dashboard collection published meanwhile has the newer Codex reading.
-      this.publishSources(doc, now, onlineCopilot, on("codex") && dashboardAt === this.dashboardAt
-        ? { at: checkCodex ? now : this.codexAt, reading: codex } : undefined);
+      const collected = shared(DASHBOARD_LIMITS)?.claude;
+      // The limits step's reading is the newest of the collector's rule: it stands. Read from the
+      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
+      // of the same account. Else the collection's is shown, which may be a connected machine's.
+      let own = null;
+      if (local?.checked) own = local;
+      else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
+        if (local.resets && local.resets === collected?.resets && local.acct === collected.acct && local.plan === collected.plan) local.pct = Math.max(local.pct, collected.pct);
+        own = local;
+      }
+      // A dashboard collection published meanwhile has the newer readings.
+      const settled = dashboardAt === this.dashboardAt;
+      this.publishSources(doc, now, onlineCopilot,
+        on("codex") && settled ? { at: checkCodex ? now : this.codexAt, reading: codex } : undefined,
+        on("claude") && settled ? { at: now, reading: own } : undefined);
       if (dashboardAt !== this.dashboardAt) {
         if (this.updateShown(Date.now())) cx.notify();
         return;
       }
-      const collected = shared(DASHBOARD_LIMITS)?.claude;
-      // The limits step's reading is the newest of the collector's rule: it stands. Read from the
-      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
-      // of the same account.
       if (on("claude")) {
-        if (local?.checked) this.reading = local;
-        else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
-          if (local.resets && local.resets === collected?.resets && local.acct === collected.acct && local.plan === collected.plan) local.pct = Math.max(local.pct, collected.pct);
-          this.reading = local;
-        } else this.reading = collected ?? null;
+        this.reading = own ?? collected ?? null;
+        this.claudeAt = own ? now : 0;
       }
       if (on("codex")) {
         this.codex = codex;
         if (checkCodex) this.codexAt = now;
       }
       if (this.updateShown(Date.now())) cx.notify();
-      // Without a collector reply, publishSources made no shared write.
-      // Wake both views after applying the local fallbacks, including changes
-      // to windows that aren't the sidebar's most urgent one.
+      // Without a collector reply, wake both views after applying the local fallbacks,
+      // including changes to windows that aren't the sidebar's most urgent one.
       if (!doc && !onlineCopilot && this.hasDialog?.()) {
         setShared(POLL_SOURCES, { ...shared(POLL_SOURCES), fallbackAt: now });
       }

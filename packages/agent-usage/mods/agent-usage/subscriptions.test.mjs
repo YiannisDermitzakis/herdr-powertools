@@ -1329,12 +1329,14 @@ test("two Claude plans on one account ID: each reading joins its own plan's row,
   assert.deepEqual(how(null, [team, { ...team, source: "app" }]), [["claude", "auto"], ["claude", "auto"]]);
 });
 
-test("Settings takes the sidebar's Claude plan: another plan of the account replaces the collected row", () => {
+test("Settings takes the sidebar's Claude reading as it is; a poll without one leaves the collected row", () => {
   const collected = { at: now - 1000, pct: 38, resets, acct: acct(1), plan: acct(2) };
   const from = poll => subscriptions.settingsSources(key => ({ "agent-usage.limits": { at: now - 500, claude: collected }, [POLL]: poll })[key]).claude;
   const POLL = subscriptions.POLL_SOURCES;
-  assert.equal(from({ acctAt: now, claudeAcct: acct(1), claudePlan: acct(2) }), collected);
-  assert.deepEqual(from({ acctAt: now, claudeAcct: acct(1), claudePlan: acct(3) }), { acct: acct(1), plan: acct(3) });
+  const polled = { at: now, pct: 5, resets, acct: acct(1), plan: acct(3) };
+  assert.equal(from({ claudeAt: now, claude: polled }), polled);
+  assert.equal(from({ claudeAt: now - 1000, claude: polled }), collected);
+  assert.equal(from({ claudeAt: now, claude: null }), collected);
 });
 
 test("a source of the built-in row's account joins it exactly as a link does; other accounts stay apart", () => {
@@ -1824,6 +1826,28 @@ test("naming Codex names the account the sidebar shows, also after a login switc
     click("name-save-codex");
     assert.deepEqual({ ...state[ACCOUNT_NAMES] }, { ["codex:" + acct(6)]: "Work" });
   }
+});
+
+test("naming Claude follows the row on screen: a connected machine's account, and never a source's for a reading without one", () => {
+  const save = (state, row) => {
+    const viewState = {}, { click } = settingsPanel(state, viewState);
+    click("name-" + row);
+    viewState.naming.field.set_value("Work");
+    click("name-save-" + row);
+    return { ...state[ACCOUNT_NAMES] };
+  };
+  // Claude Code runs on a connected machine only: the poll of this computer found no reading.
+  const remote = { "agent-usage.limits": { at: now - HOUR_MS, claude: { at: now - HOUR_MS, pct: 61, resets, acct: acct(1) } },
+    [subscriptions.POLL_SOURCES]: { claudeAt: now, claude: null } };
+  assert.deepEqual(save(remote, "claude"), { ["claude:" + acct(1)]: "Work" });
+  // A statusline with a five-hour reading and no account, before any scan, beside omp's account.
+  const omp = { ...pi, source: "omp", account: "b", acct: acct(2) };
+  const five = { [subscriptions.POLL_SOURCES]: { quotasAt: now, quotas: [omp], claudeAt: now,
+    claude: { at: now, pct: null, resets: null, samples: [], fiveHour: { pct: 12, resets: now + HOUR_MS } } } };
+  const { draw, controls } = settingsPanel(five);
+  draw();
+  assert.ok(!controls.has("name-claude"));
+  assert.deepEqual(save(five, quotaId(omp)), { ["claude:" + acct(2)]: "Work" });
 });
 
 test("linking into a source kept separate keeps it separate", () => {

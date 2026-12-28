@@ -152,15 +152,18 @@ test("a sidebar cache fallback wakes the compact view without replacing shared s
   side.glance.readClaude = async () => ({ pct: 39, resets: Date.now() + WEEK_MS });
   for (const tick of timers) tick(cx);
   await settle();
-  const { fallbackAt, ...kept } = state[sources.POLL_SOURCES];
+  // Only the reading that is shown is published: Settings names its account.
+  const { fallbackAt, claude, claudeAt, ...kept } = state[sources.POLL_SOURCES];
   assert.ok(fallbackAt > 0);
-  assert.deepEqual(kept, { ...previous });
+  assert.equal(claude.pct, 39);
+  const { claude: _, claudeAt: before, ...others } = previous;
+  assert.ok(claudeAt >= before);
+  assert.deepEqual(kept, others);
   assert.equal(dialog.render(cx)[0].pct, 39);
   assert.equal(calls.length, 1);
   dialog.close();
-  const after = state[sources.POLL_SOURCES];
   for (const tick of timers) tick(cx);
   await settle();
-  assert.equal(state[sources.POLL_SOURCES], after);
+  assert.equal(state[sources.POLL_SOURCES].fallbackAt, fallbackAt);
   side.close();
 });

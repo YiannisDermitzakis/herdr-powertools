@@ -219,6 +219,30 @@ test('readings of another plan added by a version from before plans stay when th
   assert.deepEqual(other.week.trail, [[other.at, 45]]);
 });
 
+test('a trail an older version took from another plan stays too, also its points from before the saved plan was last read', t => {
+  const acct = 'a1'.repeat(32), a = 'b2'.repeat(32), b = 'c3'.repeat(32), hour = 60 * minute;
+  const first = now + 2 * day, second = now + 6 * day;
+  const early = [[now - 2 * hour, 10], [now - hour, 20]], late = [now + 4 * hour, 30];
+  for (const later of [second, first]) {
+    const { state, put, run } = fixture(t);
+    const read = (at, pct, plan, resets) => {
+      put('pi.json', { ...quota, at, acct, plan, week: { pct, resets } });
+      return run(at, '--limits').quotas[0];
+    };
+    read(now, 80, a, first);
+    // What the version before plans saves for plan B's 30% with its morning's trail: a week of
+    // its own, or plan A's week with the 30% held as a drop not yet confirmed.
+    const file = path.join(state, 'limits.json');
+    const l = JSON.parse(fs.readFileSync(file, 'utf8')), [entry] = Object.values(l.quotaHistory);
+    entry.weeks[later] = later === first ? [...early, [now, 80]] : [...early, late];
+    entry.samples = { [later]: [late] };
+    entry.at = late[0];
+    fs.writeFileSync(file, JSON.stringify(l));
+    const q = read(now + 6 * hour, 45, b, later);
+    assert.deepEqual([q.week.pct, q.week.trail, q.weeks ?? []], [45, [...early, late, [now + 6 * hour, 45]], []]);
+  }
+});
+
 test('a file\'s week.trail joins its history by the trail rules; a bad one drops only itself', t => {
   const { put, run } = fixture(t);
   const hour = 60 * minute, resets = now + 5 * day; // the window started two days ago
