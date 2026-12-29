@@ -137,19 +137,19 @@ export function accountReader(native, quotas) {
 }
 
 // The account of every row that has a known one, by row id: the built-in reading's or the
-// destination's own, else that of the first source in the row that names one. A row whose readings
-// are known to be of two accounts (a link from before a login switch) has none: it can show
-// either's usage, so neither's name belongs on it.
+// destination's own, else that of the first source in the row that names one. A row with a reading
+// that is, or may be, of another account or plan has none (a link from before a login switch): it
+// can show either's usage, so neither's name belongs on it.
 export function rowAccounts(native, quotas, groups) {
   const of = accountReader(native, quotas), rows = new Map();
-  const add = (id, account) => { if (account && !rows.has(id)) rows.set(id, account); };
-  for (const q of ownAccounts(native)) add(q.provider, of(q));
-  for (const q of quotas) if (groups.get(quotaId(q)).id === quotaId(q)) add(quotaId(q), of(q));
-  for (const q of quotas) add(groups.get(quotaId(q)).id, of(q));
-  for (const q of quotas) {
-    const { id } = groups.get(quotaId(q)), account = of(q);
-    if (account && rows.get(id)?.key !== account.key) rows.delete(id);
+  const idOf = q => groups.get(quotaId(q)).id;
+  const readings = [...ownAccounts(native).map(q => [q.provider, q]),
+    ...quotas.filter(q => idOf(q) === quotaId(q)).map(q => [quotaId(q), q]), ...quotas.map(q => [idOf(q), q])];
+  for (const [id, q] of readings) {
+    const account = of(q);
+    if (account && !rows.has(id)) rows.set(id, account);
   }
+  for (const [id, q] of readings) if ((hasAcct(q) || q.plan) && rows.get(id)?.key !== of(q)?.key) rows.delete(id);
   return rows;
 }
 

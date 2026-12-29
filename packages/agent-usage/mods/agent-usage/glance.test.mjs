@@ -681,6 +681,13 @@ test("after a restart the sidebar starts from the saved reading Settings names, 
   const off = restored(before - 60_000);
   off.state[dashboard] = { ...off.state[dashboard], at: now, agents: [], readAt: { claude: before, codex: before } };
   assert.deepEqual(off.both(), Array(4).fill([78, acct(1)]));
+  // Without any collection (Simple mode): the saved poll and its sources, as in Settings.
+  const simple = restored();
+  delete simple.state[dashboard];
+  const omp = { provider: "claude", source: "omp", account: "b", acct: acct(3), at: before, week: { pct: 34, resets } };
+  Object.assign(simple.state[POLL_SOURCES], { quotasAt: before, quotas: [omp] });
+  assert.deepEqual(simple.both(), Array(4).fill([15, acct(2)]));
+  assert.deepEqual(Array.from(simple.mod.shown, r => [r.agent, r.pct]).sort(), [["claude", 15], ["codex", 15], [quotaId(omp), 34]]);
 });
 
 test("after a Codex login switch the session file's reading is the new login's, never the last collection's account", async () => {

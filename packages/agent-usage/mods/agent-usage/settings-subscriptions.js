@@ -173,8 +173,10 @@ export function subscriptionSettings(view, t, cx) {
   const native = pollNative(value("claude"), value("codex"), now);
   const groups = sourceGroups(native, quotas, prefs);
   const known = rowAccounts(native, quotas, groups), accountOf = accountReader(native, quotas);
-  // Each source says which app it is, also under a name its account has.
-  const name = id => subscriptionName(id, prefs.masked, accountName(prefs.names, known.get(id) ?? accountOf(sources.get(id))));
+  // Each source says which app it is, also under a name its account has. One with its own row has
+  // that row's account, or none where the row holds two.
+  const account = id => known.get(id) ?? (groups.get(id)?.id === id ? null : accountOf(sources.get(id)));
+  const name = id => subscriptionName(id, prefs.masked, accountName(prefs.names, account(id)));
   // The field closes when its row is another account's now, or names are hidden: Escape then has
   // nothing to go back from (settings.js, hasStep()).
   if (view.naming && (prefs.masked || known.get(view.naming.id)?.key !== view.naming.key)) view.naming = null;

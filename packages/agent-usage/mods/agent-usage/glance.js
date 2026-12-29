@@ -169,6 +169,7 @@ export default class Glance {
     this.quotas = [];
     this.prefs = quotaPrefs(shared);
     this.dashboardAt = 0;
+    this.restored = false; // whether the last poll's saved sources were looked at
     this.enabled = quotaAgentsOn(shared);
     this.pollId = 0;
     this.refreshing = null;
@@ -262,24 +263,34 @@ export default class Glance {
     return observed;
   }
 
+  // After a restart the last poll's saved sources stand until this widget has polled itself, also
+  // without a dashboard collection (Simple mode): Settings shows them, by the same rule.
+  restorePoll() {
+    this.restored = true;
+    const poll = shared(POLL_SOURCES);
+    if (!poll) return false;
+    const collected = shared(DASHBOARD_LIMITS) ?? {};
+    const saved = id => poll[id] && poll[id + "At"] >= collectedAt(collected, id);
+    if (saved("claude")) {
+      this.reading = poll.claude;
+      this.claudeAt = poll.claudeAt;
+    }
+    if (saved("codex")) {
+      this.codex = poll.codex;
+      this.codexAt = poll.codexAt;
+    }
+    this.syncSources(settingsSources(shared));
+    return true;
+  }
+
   syncDashboard(now) {
+    const restored = !this.restored && this.restorePoll();
     const update = shared(DASHBOARD_LIMITS);
-    if (!update || update.at <= this.dashboardAt) return false;
+    if (!update || update.at <= this.dashboardAt) return restored && this.updateShown(now);
     this.dashboardAt = update.at;
     // A poll that read Claude or Codex after this collection did, and settled first, stands:
     // settingsSources() has the same rule, so Settings names the account of the row shown here.
     const read = id => !update.agents || update.agents.includes(id);
-    // So does the last poll's saved reading after a restart, until this widget has polled itself.
-    const poll = shared(POLL_SOURCES);
-    const saved = id => poll?.[id] && poll[id + "At"] >= collectedAt(update, id);
-    if (!this.reading && saved("claude")) {
-      this.reading = poll.claude;
-      this.claudeAt = poll.claudeAt;
-    }
-    if (!this.codex && saved("codex")) {
-      this.codex = poll.codex;
-      this.codexAt = poll.codexAt;
-    }
     if (!this.reading || (read("claude") && update.at > this.claudeAt)) this.reading = update.claude;
     if (!this.codex || (read("codex") && update.at > this.codexAt)) {
       this.codex = update.codex;

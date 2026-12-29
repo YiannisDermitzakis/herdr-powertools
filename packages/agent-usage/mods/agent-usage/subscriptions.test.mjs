@@ -1707,6 +1707,31 @@ test("a row linked across two accounts shows neither's name, and Settings offers
   assert.ok(controls.has("name-claude"));
 });
 
+test("a row with a linked reading that may be another plan's shows no name either", () => {
+  // The account of the linked source has two plans known, and it doesn't say which it is of.
+  const plans = [3, 4].map(n => ({ ...pi, account: "p" + n, acct: acct(1), plan: acct(n) }));
+  const unsure = { ...pi, account: "unsure", acct: acct(1) };
+  const own = { ...names({ [acct(2)]: "Work", [acct(3)]: "Team" }), links: { [quotaId(unsure)]: "claude" } };
+  const first = native => subscriptionReadings({ claude: { ...claude, ...native } }, [...plans, unsure], own, now)[0].name;
+  assert.equal(first({ acct: acct(2) }), "Claude");
+  assert.equal(first({ acct: acct(1), plan: acct(3) }), "Claude");
+  // The same for the built-in reading, under a source that says its plan.
+  assert.equal(subscriptionReadings({ claude: { ...claude, acct: acct(1) } }, plans, { ...own, links: { [quotaId(plans[0])]: "claude" } }, now)[0].name, "Claude");
+});
+
+test("a source's row linked across two accounts has no name in Settings, as in the sidebar", () => {
+  const dest = { ...pi, account: "dest", acct: acct(1) }, other = { ...pi, account: "other", acct: acct(2) };
+  // Claude Code itself is signed in to a third account.
+  const state = { "agent-usage.limits": { at: now, claude: { at: now, pct: 10, resets, acct: acct(5) }, quotas: [dest, other] }, [QUOTA_LINKS]: { [quotaId(other)]: quotaId(dest) },
+    [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Personal", ["claude:" + acct(2)]: "Work" } };
+  const { controls, details, draw } = settingsPanel(state);
+  draw();
+  assert.deepEqual(subscriptionReadings({ claude: { ...claude, acct: acct(5) } }, [dest, other], quotaPrefs(key => state[key]), now).map(x => x.name), ["Claude", "Claude · Pi · dest"]);
+  assert.match(details.get("Claude · Pi · dest"), /^Includes Claude · Pi · Work\./);
+  assert.match(details.get("Claude · Pi · Work"), /^Linked to Claude · Pi · dest /);
+  assert.deepEqual([...controls.keys()].filter(k => k.startsWith("name-")), ["name-claude"]);
+});
+
 test("a name from before the plan was known goes on with the only plan, and to neither of two", () => {
   const own = names({ [acct(1)]: "Work" });
   const named = quotas => subscriptionReadings({}, quotas, own, now).map(x => x.name);
