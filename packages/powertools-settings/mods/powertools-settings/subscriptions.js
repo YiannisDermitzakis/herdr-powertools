@@ -138,8 +138,9 @@ export function accountReader(native, quotas) {
 
 // The account of every row that has a known one, by row id: the built-in reading's or the
 // destination's own, else that of the first source in the row that names one. A row with a reading
-// that is, or may be, of another account or plan has none (a link from before a login switch): it
-// can show either's usage, so neither's name belongs on it.
+// that names another account or plan, or an account without saying which of its two plans, has none
+// (a link from before a login switch): it can show either's usage, so neither's name belongs on it.
+// A linked reading that names no account is the owner's word, and the name stays.
 export function rowAccounts(native, quotas, groups) {
   const of = accountReader(native, quotas), rows = new Map();
   const idOf = q => groups.get(quotaId(q)).id;
