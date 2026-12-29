@@ -1679,6 +1679,34 @@ test("a name follows its account: the built-in row, a source of another account,
   assert.deepEqual(subscriptionReadings(native, [other], names({ [acct(3)]: "Work" }), now).map(x => x.name), ["Claude · Work", "Claude · Code · bbb"]);
 });
 
+test("a row linked across two accounts shows neither's name, and Settings offers none for it", async () => {
+  const own = { ...claude, week: { pct: 15, resets }, acct: acct(2) };
+  const personal = { ...pi, acct: acct(1), at: now, week: { pct: 80, resets } };
+  const doc = { rows: [], quotas: [personal], limits: { claude: own } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Personal", ["claude:" + acct(2)]: "Work" }, [QUOTA_LINKS]: { [id]: "claude" },
+    "agent-usage.limits": { at: now, claude: { at: now, pct: 15, resets, acct: acct(2) }, quotas: [personal] } };
+  const read = native => subscriptionReadings({ claude: native }, [personal], quotaPrefs(key => state[key]), now).map(x => [x.name, x.week.pct]);
+  const drawn = async () => {
+    const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+    await mod.collect(events().cx);
+    assert.equal(mod.failed, null);
+    return [...mod.reading().rulers.filter(r => r.week).map(r => r.name)];
+  };
+  assert.deepEqual(read(own), [["Claude", 80]]);
+  assert.deepEqual(await drawn(), ["Claude week"]);
+  const { controls, details, draw, click } = settingsPanel(state);
+  draw();
+  assert.ok(!controls.has("name-claude"));
+  assert.ok([...details.keys()].every(name => !name.includes("Work")));
+  // One account again, or a source that names none: the name is back.
+  assert.deepEqual(read({ ...own, acct: acct(1) }), [["Claude · Personal", 80]]);
+  assert.deepEqual(subscriptionReadings({ claude: own }, [{ ...personal, acct: undefined }], quotaPrefs(key => state[key]), now).map(x => x.name), ["Claude · Work"]);
+  // Unlinked, each account has its own row and name.
+  click("unlink-" + id);
+  assert.deepEqual(read(own), [["Claude · Work", 15], ["Claude · Personal", 80]]);
+  assert.ok(controls.has("name-claude"));
+});
+
 test("a name from before the plan was known goes on with the only plan, and to neither of two", () => {
   const own = names({ [acct(1)]: "Work" });
   const named = quotas => subscriptionReadings({}, quotas, own, now).map(x => x.name);

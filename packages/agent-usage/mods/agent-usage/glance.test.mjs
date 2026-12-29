@@ -12,7 +12,7 @@ const dashboard = "agent-usage.limits";
 
 function widget(state, host = {}) {
   const { cx, settle } = events();
-  const mod = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, dur, shared: key => state[key],
+  const mod = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, dur, shared: key => state[key],
     appHome: () => "/fixture", checking: () => true, app: () => ({ active: true }), theme: () => ({}), layout: () => null, ...host });
   mod.init(cx, "side");
   mod.side = (_t, rows) => rows;
@@ -650,6 +650,37 @@ test("a scan with an agent off carries that agent's older reading and never repl
   scan(start + 4000, QUOTA_AGENT_IDS);
   mod.syncDashboard(Date.now());
   assert.deepEqual(named(), [1, 1, 1, 1].map(acct));
+});
+
+test("after a restart the sidebar starts from the saved reading Settings names, until a poll or a newer collection", async () => {
+  const now = Date.now(), acct = n => String(n).repeat(64), resets = now + WEEK_MS, before = now - 3_600_000;
+  const claude = (pct, at, n) => ({ at, pct, resets, samples: [], fiveHour: null, acct: acct(n) });
+  const codex = (pct, at, n) => ({ at, week: { at, pct, resets, windowMs: WEEK_MS, samples: [] }, shorts: [], short: null, acct: acct(n) });
+  // The dashboard read account 1 at 78%. Then the login was switched and a poll read account 2 at 15%.
+  const restored = (polledAt = before + 60_000) => {
+    const state = { [OMP_QUOTAS]: false, "agent-usage.copilot": false,
+      [dashboard]: { at: before, agents: QUOTA_AGENT_IDS, claude: claude(78, before, 1), codex: codex(78, before, 1), quotas: [] },
+      [POLL_SOURCES]: { claudeAt: polledAt, claude: claude(15, polledAt, 2), codexAt: polledAt, codex: codex(15, polledAt, 2) } };
+    const { mod } = widget(state);
+    const both = () => {
+      mod.syncDashboard(Date.now());
+      const settings = settingsSources(k => state[k]);
+      return [mod.reading, settings.claude, mod.codex, settings.codex].map(r => [r.pct ?? r.week.pct, r.acct]);
+    };
+    return { state, mod, both };
+  };
+  const { state, mod, both } = restored();
+  assert.deepEqual(both(), Array(4).fill([15, acct(2)]));
+  assert.deepEqual(Array.from(mod.shown, r => [r.agent, r.pct]).sort(), [["claude", 15], ["codex", 15]]);
+  // A collection after that poll replaces it in both.
+  state[dashboard] = { ...state[dashboard], at: now, claude: claude(80, now, 1), codex: codex(80, now, 1) };
+  assert.deepEqual(both(), Array(4).fill([80, acct(1)]));
+  // A saved poll from before the collection doesn't stand.
+  assert.deepEqual(restored(before - 60_000).both(), Array(4).fill([78, acct(1)]));
+  // Nor when a later one, with both agents off, carries that collection's readings.
+  const off = restored(before - 60_000);
+  off.state[dashboard] = { ...off.state[dashboard], at: now, agents: [], readAt: { claude: before, codex: before } };
+  assert.deepEqual(off.both(), Array(4).fill([78, acct(1)]));
 });
 
 test("after a Codex login switch the session file's reading is the new login's, never the last collection's account", async () => {

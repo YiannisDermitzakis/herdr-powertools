@@ -137,13 +137,19 @@ export function accountReader(native, quotas) {
 }
 
 // The account of every row that has a known one, by row id: the built-in reading's or the
-// destination's own, else that of the first source in the row that names one.
+// destination's own, else that of the first source in the row that names one. A row whose readings
+// are known to be of two accounts (a link from before a login switch) has none: it can show
+// either's usage, so neither's name belongs on it.
 export function rowAccounts(native, quotas, groups) {
   const of = accountReader(native, quotas), rows = new Map();
   const add = (id, account) => { if (account && !rows.has(id)) rows.set(id, account); };
   for (const q of ownAccounts(native)) add(q.provider, of(q));
   for (const q of quotas) if (groups.get(quotaId(q)).id === quotaId(q)) add(quotaId(q), of(q));
   for (const q of quotas) add(groups.get(quotaId(q)).id, of(q));
+  for (const q of quotas) {
+    const { id } = groups.get(quotaId(q)), account = of(q);
+    if (account && rows.get(id)?.key !== account.key) rows.delete(id);
+  }
   return rows;
 }
 
