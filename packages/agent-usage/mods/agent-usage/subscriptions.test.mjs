@@ -352,11 +352,15 @@ test("the standalone controls use the settings keys and require a second click t
     subscriptionSettings(viewState, {});
     controls.get(key)({ notify() {}, timer: { after() {} }, write_to_clipboard(s) { state.copy = s; } });
   };
-  subscriptionSettings({ helpers: { mistral: false } }, {});
+  subscriptionSettings({ helpers: { mistral: false, claudeOnline: false } }, {});
+  assert.equal(controls.has("online-claude"), false);
+  assert.ok(controls.has("visible-claude"));
+  assert.match(details.get("Claude"), /Update Agent Usage to check Claude limits online/);
   assert.equal(controls.has("online-mistral"), false);
   assert.equal(controls.has("visible-mistral"), false);
   assert.ok(controls.has("online-codex"));
   click("online-mistral");
+  assert.ok(controls.has("online-claude"));
   assert.equal(state[registry.MISTRAL_QUOTA_NETWORK], true);
   click("link-" + id);
   assert.match(details.get("Claude · Pi · example"), /^Unlinked/);
@@ -897,19 +901,64 @@ test("settings schedule one redraw per pending check deadline and ignore superse
   assert.equal(pending.length, 2);
 });
 
+test("Vibe shows both periods in Simple mode and the more urgent one in the sidebar", () => {
+  const reading = { at: now, pct: 30, start: now - 2 * WEEK_MS, resets: now + 2 * WEEK_MS,
+    week: { pct: 100, resets } };
+  const rows = (fn, at = now, hidden = {}) => fn(null, null, at, null, null, [], { mistralOnline: true, hidden }, [], reading);
+  const compact = rows(limits.limitRows);
+  assert.deepEqual(compact.map(r => [r.weekly, !!r.month, r.pct, r.resets]),
+    [[true, false, 100, resets], [false, true, 30, reading.resets]]);
+  assert.equal(rows(limits.widgetRows)[0].level, "out");
+  assert.equal(rows(limits.widgetRows, resets)[0].pct, 30);
+  assert.deepEqual(rows(limits.limitRows, now, { mistral: true }), []);
+  reading.week.pct = 0;
+  reading.pct = 100;
+  assert.equal(rows(limits.widgetRows)[0].month, true);
+});
+
+test("when both Vibe limits are exhausted the sidebar shows the later reset", () => {
+  const early = now + HOUR_MS, late = now + 3 * 24 * HOUR_MS;
+  for (const [week, month] of [[early, late], [late, early]]) {
+    const reading = { at: now, pct: 100, start: month - 30 * 24 * HOUR_MS, resets: month,
+      week: { pct: 100, resets: week } };
+    const rows = fn => fn(null, null, now, null, null, [], { mistralOnline: true }, [], reading);
+    const [shown] = rows(limits.widgetRows);
+    assert.equal(shown.weekly, week === late);
+    assert.equal(shown.words, `dry until ${limits.shortWhen(late, now)}`);
+    assert.deepEqual(rows(limits.limitRows).map(r => r.resets), [week, month]);
+  }
+});
+
 test("the dashboard follows newer Vibe polls until a fresher scan or an opt-out", async () => {
   const state = { [registry.MISTRAL_QUOTA_NETWORK]: true };
   const month = { pct: 18, start: resets - 30 * 24 * HOUR_MS, resets };
-  const mistral = { at: now - 1000, month };
+  const mistral = { at: now - 1000, month, week: { pct: 100, resets: now + HOUR_MS } };
   const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify({ rows: [], limits: { mistral } }) }) });
   const { cx, settle } = events();
   await mod.collect(cx);
   assert.equal(mod.reading().weeks.mistral.pct, 18);
+  assert.deepEqual(Array.from(mod.reading().rulers, r => [r.name, r.block.pct]),
+    [["Mistral week", 100], ["Mistral month", 18]]);
+  assert.match(mod.reading().verdicts[0].one, /week is dry/);
+  assert.match(mod.reading().verdicts[1].one, /Mistral's month/);
+  assert.equal(mod.reading().expires, now + HOUR_MS);
+  let snapshot;
+  const { publishLimits } = functionsFrom(new URL("glance.js", import.meta.url), {
+    QUOTA_AGENTS: registry.QUOTA_AGENTS, WEEK_MS, shared: () => undefined, setShared: (_, value) => { snapshot = value; }
+  }, ["publishLimits"]);
+  publishLimits(mod.snap);
+  assert.equal(snapshot.mistral.pct, 18);
+  assert.deepEqual({ ...snapshot.mistral.week }, mistral.week);
+  state[HIDDEN_QUOTAS] = { mistral: true };
+  assert.equal(mod.reading().rulers.length, 0);
+  state[HIDDEN_QUOTAS] = {};
   mod.shapes.set("old", {});
-  state[subscriptions.POLL_SOURCES] = { mistral: { ...month, at: now, pct: 95 } };
+  state[subscriptions.POLL_SOURCES] = { mistral: { ...month, at: now, pct: 95, week: { pct: 42, resets } } };
   mod.followOnline(cx);
   await settle();
   assert.equal(mod.reading().weeks.mistral.pct, 95);
+  assert.equal(mod.reading().rulers[0].block.pct, 42);
+  delete mistral.week;
   assert.equal(mod.shapes.size, 0);
   mistral.at = now + 1000;
   mistral.month.pct = 97;
@@ -917,6 +966,7 @@ test("the dashboard follows newer Vibe polls until a fresher scan or an opt-out"
   mod.followOnline(cx);
   await settle();
   assert.equal(mod.reading().weeks.mistral.pct, 97);
+  assert.equal(mod.reading().rulers.length, 1);
   state[registry.MISTRAL_QUOTA_NETWORK] = false;
   assert.equal(mod.reading().weeks.mistral, undefined);
 });
@@ -1329,12 +1379,14 @@ test("two Claude plans on one account ID: each reading joins its own plan's row,
   assert.deepEqual(how(null, [team, { ...team, source: "app" }]), [["claude", "auto"], ["claude", "auto"]]);
 });
 
-test("Settings takes the sidebar's Claude plan: another plan of the account replaces the collected row", () => {
+test("Settings takes the sidebar's Claude reading as it is; a poll without one leaves the collected row", () => {
   const collected = { at: now - 1000, pct: 38, resets, acct: acct(1), plan: acct(2) };
   const from = poll => subscriptions.settingsSources(key => ({ "agent-usage.limits": { at: now - 500, claude: collected }, [POLL]: poll })[key]).claude;
   const POLL = subscriptions.POLL_SOURCES;
-  assert.equal(from({ acctAt: now, claudeAcct: acct(1), claudePlan: acct(2) }), collected);
-  assert.deepEqual(from({ acctAt: now, claudeAcct: acct(1), claudePlan: acct(3) }), { acct: acct(1), plan: acct(3) });
+  const polled = { at: now, pct: 5, resets, acct: acct(1), plan: acct(3) };
+  assert.equal(from({ claudeAt: now, claude: polled }), polled);
+  assert.equal(from({ claudeAt: now - 1000, claude: polled }), collected);
+  assert.equal(from({ claudeAt: now, claude: null }), collected);
 });
 
 test("a source of the built-in row's account joins it exactly as a link does; other accounts stay apart", () => {
@@ -1638,12 +1690,13 @@ test("the dashboard groups its saved views again when a source is shown or hidde
   assert.deepEqual(drawn(restored), [undefined, undefined]);
 });
 
-function settingsPanel(state) {
-  const controls = new Map(), details = new Map(), viewState = {};
+function settingsPanel(state, viewState = {}) {
+  const controls = new Map(), details = new Map();
+  const InputState = { new: ({ value }) => ({ on() {}, focus() {}, value: () => value, set_value: v => { value = v; } }) };
   const node = new Proxy({}, { get: () => () => node });
   const el = () => node;
   const { subscriptionSettings } = functionsFrom(new URL("settings-subscriptions.js", import.meta.url),
-    { ...mode, ...subscriptions, ...registry, h_flex: el, v_flex: el, section: el, pathRow: el, caption: el,
+    { ...mode, ...subscriptions, ...registry, C: shared(el), InputState, input: el, h_flex: el, v_flex: el, section: el, pathRow: el, caption: el,
       row: (_t, name, detail) => { details.set(name, detail); return node; },
       toggle: (_t, id, _label, _on, click) => { controls.set(id, click); return node; },
       button: (_t, id, _label, click) => { controls.set(id, click); return node; },
@@ -1652,8 +1705,253 @@ function settingsPanel(state) {
     ["subscriptionSettings"]);
   const draw = () => { controls.clear(); details.clear(); subscriptionSettings(viewState, {}); };
   const click = key => { draw(); assert.ok(controls.has(key), key); controls.get(key)({ notify() {}, timer: { after() {} } }); draw(); };
-  return { details, draw, click };
+  return { controls, details, draw, click };
 }
+
+const { ACCOUNT_NAMES } = registry;
+const names = map => ({ names: Object.fromEntries(Object.entries(map).map(([digest, name]) => ["claude:" + digest, name])) });
+
+test("a name follows its account: the built-in row, a source of another account, and a source kept separate", () => {
+  const native = { claude: { ...claude, acct: acct(1), plan: acct(3) } };
+  const omp = { ...pi, source: "omp", account: "aaa", acct: acct(1), plan: acct(3) };
+  const other = { ...pi, source: "code", account: "bbb", acct: acct(2), plan: acct(4) };
+  const own = names({ [acct(3)]: "Work", [acct(4)]: "Personal" });
+  const read = prefs => subscriptionReadings(native, [omp, other], { ...own, ...prefs }, now).map(x => [x.id, x.name]);
+  assert.deepEqual(read(), [["claude", "Claude · Work"], [quotaId(other), "Claude · Personal"]]);
+  // Two rows of one account: the source's own says which app it is.
+  assert.deepEqual(read({ links: { [quotaId(omp)]: quotaId(omp) } }),
+    [["claude", "Claude · Work"], [quotaId(omp), "Claude · Omp · Work"], [quotaId(other), "Claude · Personal"]]);
+  // After a switch the other account is the built-in row, and each keeps its name.
+  const back = subscriptionReadings({ claude: { ...claude, acct: acct(2), plan: acct(4) } }, [omp], own, now);
+  assert.deepEqual(back.map(x => x.name), ["Claude · Personal", "Claude · Work"]);
+  for (const [, name] of read({ masked: true })) assert.doesNotMatch(name, /Work|Personal/);
+  // An account without a name keeps the source's.
+  assert.deepEqual(subscriptionReadings(native, [other], names({ [acct(3)]: "Work" }), now).map(x => x.name), ["Claude · Work", "Claude · Code · bbb"]);
+});
+
+test("a row linked across two accounts shows neither's name, and Settings offers none for it", async () => {
+  const own = { ...claude, week: { pct: 15, resets }, acct: acct(2) };
+  const personal = { ...pi, acct: acct(1), at: now, week: { pct: 80, resets } };
+  const doc = { rows: [], quotas: [personal], limits: { claude: own } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Personal", ["claude:" + acct(2)]: "Work" }, [QUOTA_LINKS]: { [id]: "claude" },
+    "agent-usage.limits": { at: now, claude: { at: now, pct: 15, resets, acct: acct(2) }, quotas: [personal] } };
+  const read = native => subscriptionReadings({ claude: native }, [personal], quotaPrefs(key => state[key]), now).map(x => [x.name, x.week.pct]);
+  const drawn = async () => {
+    const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+    await mod.collect(events().cx);
+    assert.equal(mod.failed, null);
+    return [...mod.reading().rulers.filter(r => r.week).map(r => r.name)];
+  };
+  assert.deepEqual(read(own), [["Claude", 80]]);
+  assert.deepEqual(await drawn(), ["Claude week"]);
+  const { controls, details, draw, click } = settingsPanel(state);
+  draw();
+  assert.ok(!controls.has("name-claude"));
+  assert.ok([...details.keys()].every(name => !name.includes("Work")));
+  // One account again, or a source that names none: the name is back.
+  assert.deepEqual(read({ ...own, acct: acct(1) }), [["Claude · Personal", 80]]);
+  assert.deepEqual(subscriptionReadings({ claude: own }, [{ ...personal, acct: undefined }], quotaPrefs(key => state[key]), now).map(x => x.name), ["Claude · Work"]);
+  // Unlinked, each account has its own row and name.
+  click("unlink-" + id);
+  assert.deepEqual(read(own), [["Claude · Work", 15], ["Claude · Personal", 80]]);
+  assert.ok(controls.has("name-claude"));
+});
+
+test("a row with a linked reading that may be another plan's shows no name either", () => {
+  // The account of the linked source has two plans known, and it doesn't say which it is of.
+  const plans = [3, 4].map(n => ({ ...pi, account: "p" + n, acct: acct(1), plan: acct(n) }));
+  const unsure = { ...pi, account: "unsure", acct: acct(1) };
+  const own = { ...names({ [acct(2)]: "Work", [acct(3)]: "Team" }), links: { [quotaId(unsure)]: "claude" } };
+  const first = native => subscriptionReadings({ claude: { ...claude, ...native } }, [...plans, unsure], own, now)[0].name;
+  assert.equal(first({ acct: acct(2) }), "Claude");
+  assert.equal(first({ acct: acct(1), plan: acct(3) }), "Claude");
+  // The same for the built-in reading, under a source that says its plan.
+  assert.equal(subscriptionReadings({ claude: { ...claude, acct: acct(1) } }, plans, { ...own, links: { [quotaId(plans[0])]: "claude" } }, now)[0].name, "Claude");
+});
+
+test("a source's row linked across two accounts has no name in Settings, as in the sidebar", () => {
+  const dest = { ...pi, account: "dest", acct: acct(1) }, other = { ...pi, account: "other", acct: acct(2) };
+  // Claude Code itself is signed in to a third account.
+  const state = { "agent-usage.limits": { at: now, claude: { at: now, pct: 10, resets, acct: acct(5) }, quotas: [dest, other] }, [QUOTA_LINKS]: { [quotaId(other)]: quotaId(dest) },
+    [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Personal", ["claude:" + acct(2)]: "Work" } };
+  const { controls, details, draw } = settingsPanel(state);
+  draw();
+  assert.deepEqual(subscriptionReadings({ claude: { ...claude, acct: acct(5) } }, [dest, other], quotaPrefs(key => state[key]), now).map(x => x.name), ["Claude", "Claude · Pi · dest"]);
+  assert.match(details.get("Claude · Pi · dest"), /^Includes Claude · Pi · Work\./);
+  assert.match(details.get("Claude · Pi · Work"), /^Linked to Claude · Pi · dest /);
+  assert.deepEqual([...controls.keys()].filter(k => k.startsWith("name-")), ["name-claude"]);
+});
+
+test("a name from before the plan was known goes on with the only plan, and to neither of two", () => {
+  const own = names({ [acct(1)]: "Work" });
+  const named = quotas => subscriptionReadings({}, quotas, own, now).map(x => x.name);
+  const a = { ...pi, account: "a", acct: acct(1) }, p = { ...a, account: "p", plan: acct(3) }, q = { ...a, account: "q", plan: acct(4) };
+  assert.deepEqual(named([a]), ["Claude · Work"]);
+  assert.deepEqual(named([p]), ["Claude · Work"]);
+  assert.deepEqual(named([p, q]), ["Claude · Pi · p", "Claude · Pi · q"]);
+});
+
+test("the sidebar and the dashboard show the same names, also from a restored snapshot and with names hidden", async () => {
+  const own = { at: now - HOUR_MS, week: claude.week, fiveHour: claude.fiveHour, acct: acct(1), plan: acct(3) };
+  const omp = { ...pi, source: "omp", account: "aaa", acct: acct(1), plan: acct(3) };
+  const other = { ...pi, source: "code", account: "bbb", acct: acct(2), plan: acct(4) };
+  const codex = { v: 1, provider: "codex", source: "omp", account: "ccc", acct: acct(5), at: now - 1000, week: { pct: 28, resets } };
+  const doc = { rows: [], quotas: [omp, other, codex], limits: { claude: own } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(3)]: "Work", ["claude:" + acct(4)]: "Personal", ["codex:" + acct(5)]: "Team" } };
+  const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const drawn = m => [...m.reading().rulers.filter(r => r.week).map(r => r.name)].sort();
+  const expected = ["Claude · Personal week", "Claude · Work week", "Codex · Team week"];
+  assert.deepEqual(drawn(mod), expected);
+  assert.ok(mod.reading().rulers.some(r => r.name === "Claude · Work 5 hours"));
+  let published;
+  functionsFrom(new URL("glance.js", import.meta.url), { QUOTA_AGENTS: registry.QUOTA_AGENTS, WEEK_MS,
+    shared: () => undefined, setShared: (_key, value) => { published = value; } }, ["publishLimits"]).publishLimits(mod.snap);
+  const rows = prefs => limits.widgetRows(published.claude, published.codex, now, null, null, published.quotas, prefs).map(r => r.label + " week").sort();
+  assert.deepEqual(rows(quotaPrefs(key => state[key])), expected);
+  const restored = panel(state, { home: () => "/fixture", readTextFile: async () => JSON.stringify(mod.snap) });
+  await restored.restore(events().cx);
+  assert.deepEqual(drawn(restored), expected);
+  // No other app's reading to tell the plan by: the built-in row knows its own.
+  const alone = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify({ ...doc, quotas: [] }) }) });
+  await alone.collect(events().cx);
+  assert.deepEqual(drawn(alone), ["Claude · Work week"]);
+  state["names.hidden"] = true;
+  assert.doesNotMatch(drawn(mod).join(), /Work|Personal|Team/);
+  assert.deepEqual(drawn(mod), rows(quotaPrefs(key => state[key])));
+  // A new name needs no collection.
+  state["names.hidden"] = false;
+  state[ACCOUNT_NAMES] = { ["claude:" + acct(3)]: "Studio" };
+  assert.ok(drawn(mod).includes("Claude · Studio week"));
+});
+
+test("a Claude row with only a five-hour reading and no account doesn't take a source's name", async () => {
+  const other = { ...pi, source: "omp", account: "aaa", acct: acct(1) };
+  const doc = { rows: [], quotas: [other], limits: { claude: { at: now, week: null, fiveHour: claude.fiveHour } } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Work" } };
+  const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const { weeks } = mod.reading();
+  assert.deepEqual([weeks.claude.label, weeks[quotaId(other)].label], [undefined, "Claude · Work"]);
+});
+
+test("Claude's online check takes no account's name, also from a restored snapshot with a named source shown again", async () => {
+  const omp = { ...pi, source: "omp", account: "aaa", acct: acct(1), week: { pct: 60, resets } };
+  const state = { [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Work" }, [HIDDEN_QUOTAS]: { [quotaId(omp)]: true },
+    [registry.CLAUDE_QUOTA_NETWORK]: true, "agent-usage.claudeSources": [{ machine: null, at: now, week: { pct: 12, resets } }] };
+  const exec = async () => ({ code: 0, stdout: JSON.stringify({ rows: [], quotas: [omp], limits: {} }) });
+  const mod = panel(state, { exec });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const restored = panel(state, { exec, home: () => "/fixture", readTextFile: async () => JSON.stringify(mod.snap) });
+  await restored.restore(events().cx);
+  const row = () => { const w = restored.reading().weeks.claude; return [w.pct, w.label]; };
+  assert.deepEqual(row(), [12, undefined]);
+  state[HIDDEN_QUOTAS] = {};
+  const { cx, settle } = events();
+  restored.followOnline(cx);
+  await settle();
+  assert.deepEqual(row(), [12, undefined]);
+  // After a scan the source is the row, under its name.
+  await restored.collect(events().cx);
+  assert.deepEqual(row(), [60, "Claude · Work"]);
+});
+
+test("a name saved after the other plan went also replaces the account's earlier name", () => {
+  const second = { ...pi, account: "second", acct: acct(1), plan: acct(4) };
+  const limitsOf = quotas => ({ at: now, claude: { at: now, pct: 38, resets, acct: acct(1), plan: acct(3) }, quotas });
+  const state = { "agent-usage.limits": limitsOf([second]), [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Old" } };
+  const viewState = {};
+  const { details, click } = settingsPanel(state, viewState);
+  click("name-claude");
+  assert.ok(!details.has("Claude · Old"));
+  state["agent-usage.limits"] = limitsOf([]);
+  click("name-save-claude");
+  assert.equal(state[ACCOUNT_NAMES], null);
+});
+
+test("Settings names an account, renames it and takes the name away, by the plan once it is known", () => {
+  const omp = { ...pi, source: "omp", account: "aaa", acct: acct(1), plan: acct(3) };
+  const plain = { ...pi, account: "plain" };
+  const other = { ...pi, source: "code", account: "bbb", acct: acct(2) };
+  const state = { "agent-usage.limits": { at: now, claude: { at: now, pct: 38, resets, acct: acct(1), plan: acct(3) }, quotas: [omp, plain, other] },
+    [ACCOUNT_NAMES]: { ["claude:" + acct(1)]: "Old" } };
+  const viewState = {};
+  const { controls, details, draw, click } = settingsPanel(state, viewState);
+  const name = (id, text) => { click("name-" + id); viewState.naming.field.set_value(text); click("name-save-" + id); };
+  draw();
+  assert.ok(details.has("Claude · Old"));
+  // Only a row with a known account of its own: not a merged source, nor one that names none.
+  assert.deepEqual([...controls.keys()].filter(k => k.startsWith("name-")), ["name-claude", "name-" + quotaId(other)]);
+  name("claude", "  My \n studio ");
+  assert.deepEqual({ ...state[ACCOUNT_NAMES] }, { ["claude:" + acct(3)]: "My studio" });
+  assert.match(details.get("Claude · Omp · My studio"), /Merged automatically with Claude · My studio \(same account\)/);
+  name(quotaId(other), "x".repeat(40));
+  assert.equal(state[ACCOUNT_NAMES]["claude:" + acct(2)], "x".repeat(24));
+  assert.ok(details.has("Claude · Code · " + "x".repeat(24)));
+  // Cancel saves nothing; an open field closes when its row is another account's.
+  click("name-claude");
+  viewState.naming.field.set_value("Other");
+  click("name-cancel-claude");
+  assert.equal(state[ACCOUNT_NAMES]["claude:" + acct(3)], "My studio");
+  click("name-claude");
+  state["agent-usage.limits"].claude = { at: now, pct: 3, resets, acct: acct(7) };
+  draw();
+  assert.ok(!controls.has("name-save-claude") && controls.has("name-claude"));
+  // Hidden names: neither the button nor an open field with the real name.
+  state["names.hidden"] = true;
+  draw();
+  assert.ok(![...controls.keys()].some(k => k.startsWith("name-")));
+  assert.doesNotMatch([...details.entries()].join(), /studio|xxx/);
+  state["names.hidden"] = false;
+  click("name-" + quotaId(other));
+  click("name-remove-" + quotaId(other));
+  assert.deepEqual({ ...state[ACCOUNT_NAMES] }, { ["claude:" + acct(3)]: "My studio" });
+  name(quotaId(omp), " ");
+  assert.equal(state[ACCOUNT_NAMES], null);
+  // An older Agent Usage would show no name: none is offered.
+  viewState.helpers = { names: false };
+  draw();
+  assert.ok(![...controls.keys()].some(k => k.startsWith("name-")));
+});
+
+test("naming Codex names the account the sidebar shows, also after a login switch and without a collection", () => {
+  const week = { at: now, pct: 5, resets, windowMs: WEEK_MS };
+  const poll = { [subscriptions.POLL_SOURCES]: { codexAt: now, codex: { week, shorts: [], short: null, acct: acct(6) } } };
+  const collected = { "agent-usage.limits": { at: now - HOUR_MS, codex: { at: now - HOUR_MS, week: { ...week, pct: 80 }, shorts: [], acct: acct(5) } } };
+  for (const before of [collected, {}]) {
+    const state = { ...before, ...poll }, viewState = {};
+    const { click } = settingsPanel(state, viewState);
+    click("name-codex");
+    viewState.naming.field.set_value("Work");
+    click("name-save-codex");
+    assert.deepEqual({ ...state[ACCOUNT_NAMES] }, { ["codex:" + acct(6)]: "Work" });
+  }
+});
+
+test("naming Claude follows the row on screen: a connected machine's account, and never a source's for a reading without one", () => {
+  const save = (state, row) => {
+    const viewState = {}, { click } = settingsPanel(state, viewState);
+    click("name-" + row);
+    viewState.naming.field.set_value("Work");
+    click("name-save-" + row);
+    return { ...state[ACCOUNT_NAMES] };
+  };
+  // Claude Code runs on a connected machine only: the poll of this computer found no reading.
+  const remote = { "agent-usage.limits": { at: now - HOUR_MS, claude: { at: now - HOUR_MS, pct: 61, resets, acct: acct(1) } },
+    [subscriptions.POLL_SOURCES]: { claudeAt: now, claude: null } };
+  assert.deepEqual(save(remote, "claude"), { ["claude:" + acct(1)]: "Work" });
+  // A statusline with a five-hour reading and no account, before any scan, beside omp's account.
+  const omp = { ...pi, source: "omp", account: "b", acct: acct(2) };
+  const five = { [subscriptions.POLL_SOURCES]: { quotasAt: now, quotas: [omp], claudeAt: now,
+    claude: { at: now, pct: null, resets: null, samples: [], fiveHour: { pct: 12, resets: now + HOUR_MS } } } };
+  const { draw, controls } = settingsPanel(five);
+  draw();
+  assert.ok(!controls.has("name-claude"));
+  assert.deepEqual(save(five, quotaId(omp)), { ["claude:" + acct(2)]: "Work" });
+});
 
 test("linking into a source kept separate keeps it separate", () => {
   const plain = { ...pi, account: "plain" }, dest = { ...pi, account: "dest", acct: acct(1) };
@@ -1666,6 +1964,20 @@ test("linking into a source kept separate keeps it separate", () => {
   click("confirm-" + d);
   assert.deepEqual({ ...state[QUOTA_LINKS] }, { [d]: d, [s]: d });
   assert.equal(subscriptions.sourceGroups({ claude: { acct: acct(1) } }, [plain, dest], { links: state[QUOTA_LINKS] }).get(s).id, d);
+});
+
+test("a Codex row with only another short window and no account doesn't take a source's name", async () => {
+  const omp = { provider: "codex", source: "omp", account: "aaa", acct: acct(9), at: now - 100, week: { pct: 28, resets } };
+  const state = { [ACCOUNT_NAMES]: { ["codex:" + acct(9)]: "Work" } };
+  const codex = { at: now, shorts: [{ at: now, pct: 30, resets: now + HOUR_MS, windowMs: 2 * HOUR_MS }] };
+  const rows = limits.limitRows(null, codex, now, null, null, [omp], quotaPrefs(key => state[key]));
+  assert.deepEqual(rows.map(r => [r.agent, r.label, r.pct]).sort(), [["codex", "Codex 2h", 30], [quotaId(omp), "Codex · Work", 28]].sort());
+  const doc = { rows: [], quotas: [omp], limits: { codex: { at: now, week: null, primary: { pct: 30, resets: now + HOUR_MS, windowMinutes: 120, at: now }, secondary: null } } };
+  const mod = panel(state, { exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+  await mod.collect(events().cx);
+  assert.equal(mod.failed, null);
+  const { weeks } = mod.reading();
+  assert.deepEqual([weeks.codex?.label, weeks[quotaId(omp)]?.label], [undefined, "Codex · Work"]);
 });
 
 test("Settings and the poll see Codex's own five-hour reading alike", () => {

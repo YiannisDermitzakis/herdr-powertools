@@ -40,6 +40,35 @@ Before anything is changed the panel checks that what it showed is still true: t
 
 The panel reads the repository only while it is on screen: when a file changes on this Mac, and every few seconds on another machine. While Herdr is in the background it reads nothing, and asks GitHub nothing, until you come back.
 
+## Bare repositories
+
+A bare repository holds Git history. The folder with the files you edit is called a worktree.
+
+### Dotfiles in an external worktree
+
+In **Power Tools Settings → Bare repositories**, choose **Add repository…**. Enter three existing folders on this computer. The following example tracks files in your home folder.
+
+| Field | Example | Purpose |
+|---|---|---|
+| Project folder | `~/.config/dotfiles` | Open this folder in Herdr and start Claude Code or Codex here. |
+| Git directory | `~/.dotfiles` | This bare repository stores the history and staging area. |
+| Worktree | `~` | Git resolves tracked paths from this folder. |
+
+Save the entry and open the project folder. Git follows the entry in that folder and its subfolders. The closest matching entry wins. Other terminals, Files and Search keep their own folders. An agent may need permission to edit files outside its starting folder. The setting does not change how a terminal runs Git.
+
+- Git shows only tracked files. A click opens the diff. **Open in File Editor** opens the live file, even outside the project folder.
+- **Stage all** and **Commit all** update tracked files only. If a tracked file appears to be missing, check access to it and stage changes individually. Git can mistake a file it cannot read for a deletion.
+- To add a file, use **Track a file…** in the Git header. Check the file for secrets before confirming. This stages one file even if Git ignores it. With Windows Subsystem for Linux (WSL), the panel converts the Windows file selection to a Linux path before checking it.
+- **Discard all…** and **Stash all** are unavailable. Discarding one file still saves its changes in a stash.
+- Switching branches, pulling or applying a stash can change files outside the project folder. Git Panel shows the worktree path and asks before each action. This includes switching to a new branch and using **Apply** or **Pop**. Choose **Cancel** or press Esc to leave the files alone. Opening a checkout in another space needs no confirmation.
+- The panel checks periodically for changes. Choose **Git: Refresh** to check immediately. Forgetting the entry keeps your files. A running Git command can finish. If you forget the entry while **Commit all** stages files, the files stay staged and the commit stops.
+
+### Linked worktrees
+
+Open the bare Git directory in a Herdr terminal and show Git. This also works when the Git directory is inside a project folder you set up above. Graph and Refs show history without a checkout. Choose **Worktrees** to open an existing checkout in a new space or **New worktree…** to create one. Enter an existing branch name or a new one. A new branch starts at HEAD by default. To choose another commit, right-click it and select **New worktree here…**. The first worktree in an empty repository needs Git with `worktree add --orphan` support.
+
+New checkouts use Herdr’s worktree directory, normally `~/.herdr/worktrees`. Start your agent in the new space. You can also open a linked worktree directly. It has the usual Git actions and needs no settings entry.
+
 ## Keys
 
 With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click in it. The row the keys act on is highlighted. Tab goes from the graph or Refs to the files in the lower half, then to the commit message and the buttons, and back.
@@ -72,7 +101,7 @@ Until you choose a writer, the panel uses the first installed option in this ord
 
 Click the arrow beside the writer or right-click the sparkle to choose another. The menu lists the programs you have installed, each with the models it offers now. The panel remembers your choice. New models never change the default above.
 
-The panel asks the programs for their models when you open that menu, at most every ten minutes, and when you run **Git: Refresh**. It sends no prompt, nothing of your project, and starts none of your MCP servers or hooks. Claude Code contacts Anthropic for its list and Copilot contacts GitHub, with your login, also when you write with another program. Codex answers from the list it was installed with.
+The panel asks the programs for their models when you open that menu, at most every ten minutes, and when you run **Git: Refresh**. It sends no prompt, nothing of your project, and starts none of your MCP servers or hooks. Claude Code contacts Anthropic for its list and Copilot contacts GitHub, with your login, also when you write with another program. The panel asks Codex for its installed list in read-only mode.
 
 The first time, the menu waits for the answers, usually about a second. After that it opens at once with the last lists, and newer models are there the next time. While an installed program has never given a list, for example because you aren’t signed in to it, the menu waits again each time it asks. A program that can’t answer keeps its last list or a short built-in one. For Claude you get your account’s current models, without its older ones. For Codex it is the models that your installed version knows and can run without tools. For Copilot it is Auto and the models your account can use. If the writer is missing or fails, your draft stays intact. **Choose writer** opens the picker. The panel never retries with a different provider.
 

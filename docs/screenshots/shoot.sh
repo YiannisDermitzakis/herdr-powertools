@@ -287,7 +287,10 @@ s_window() {
   h pane.focus "{\"terminal\":\"$TERM1\"}"; draw 3
   open_file "$R/packages/git-panel/mods/git-panel/git.js" 145; nap 3; draw 4
   shot hero
+  # Leave room for the longer tab names and the arrow without cropping into the editor.
+  h layout.hide '{"id":"panel"}'
   h hide-names.toggle; nap 1.5; draw 4; shot hidden
+  h layout.show '{"id":"panel"}'
   h hide-names.toggle; nap 1; draw 3
 }
 
@@ -396,8 +399,19 @@ s_settings() {
   h overlay.close
 }
 
+music_app() {
+  py - "$1" "$2" <<'PY'
+import json, sys
+prefs = json.loads(sys.argv[1])
+prefs.update(spotify_mini=True, music_player=sys.argv[2])
+print(json.dumps([{"shared": ["powertools.features", prefs]}]))
+PY
+}
+
 s_spotify() {
   zoom 2
+  local prefs
+  prefs=$(py -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["powertools.features"]))' "$A/shared.json") || return 1
   mkdir -p "$A/data/spotify-mini/art"
   # The requested 5:34 Stray Feathers recording and its public Spotify artwork.
   local art=ab67616d00001e02f776eb6971a41f5a4e969c77
@@ -408,18 +422,30 @@ s_spotify() {
   fi
   printf '%s\n' '[{"id":"1111111111111111111111","name":"Quiet mornings"},{"id":"2222222222222222222222","name":"After hours"}]' > "$A/data/spotify-mini/playlists.json"
   printf '{"ok":true,"running":true,"playing":true,"volume":60,"track":{"id":"spotify:track:1gWKIOySPIvxvV3GwGA5Rf","title":"Stargazer","artist":"Bird of Prey","album":"Stray Feathers","position":84,"duration":334.647,"art":"https://i.scdn.co/image/%s"}}\n' "$art" > "$A/data/spotify-demo.json"
-  nap 3; shot spotify-bar
+  req "$(music_app "$prefs" spotify)" 6
+  shot spotify-bar
   h mod.open '{"name":"spotify-mini"}'; draw 3; shot spotify-player
   h overlay.close
-  py - "$A/data/spotify-demo.json" <<'PY'
+  # Show the same song paused in Apple Music. Both helpers use the demo cover.
+  py - "$A/data" "$cover" <<'PYTHON'
 import json, sys
-p = sys.argv[1]
-with open(p) as f: state = json.load(f)
+from pathlib import Path
+from shutil import copyfile
+data, cover = map(Path, sys.argv[1:])
+state = json.loads((data / "spotify-demo.json").read_text())
 state["playing"] = False
-with open(p, "w") as f: json.dump(state, f)
-PY
-  nap 3; shot spotify-paused
+art = "music:0123456789abcdef:0123456789ABCDEF"
+state["track"].update(id=art.split(":")[-1], liked=True, art=art)
+copyfile(cover, cover.with_name(art.replace(":", "-") + ".jpg"))
+(data / "music-demo.json").write_text(json.dumps(state))
+PYTHON
   printf '%s\n' '{"ok":true,"running":false}' > "$A/data/spotify-demo.json"
+  req "$(music_app "$prefs" apple_music)" 5
+  shot music-paused
+  h mod.open '{"name":"spotify-mini"}'; draw 3; shot music-player
+  h overlay.close
+  printf '%s\n' '{"ok":true,"running":false}' > "$A/data/music-demo.json"
+  req "[{\"shared\":[\"powertools.features\",$prefs]}]" 3
 }
 
 s_panes() {

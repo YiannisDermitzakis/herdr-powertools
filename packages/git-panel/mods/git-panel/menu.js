@@ -55,9 +55,13 @@ const stands = (t, s) => h_flex().flex_none().gap(5).items_center().text_size(11
 // elsewhere, to a pane, a window or a dialog.
 function rows(m) {
   const out = [];
-  const at = { root: m.root, on: m.on };
+  const at = { root: m.root, on: m.on, ...(m.repo && { repo: m.repo }) };
+  const storageOnly = m.repo && !m.repo.root;
   const { WORDS, links } = forgeOf(m.forge);
   const ask = (r) => () => ops.request({ ...at, ...r });
+  const change = (label, request) => m.repo?.root
+    ? { label: label + "…", away: true, act: ask({ ...request, refocus: m.refocus === true }) }
+    : { label, act: ask(request) };
   const copy = (label, text, rule) => ({ label, icon: "copy", rule, act: ask({ op: "copy", text }) });
   const web = (label, url, rule) => ({ label, icon: "open", rule, act: ask({ op: "url", url }) });
   const naming = (n) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { ...at, ...n }, refocus: m.refocus === true } });
@@ -79,7 +83,17 @@ function rows(m) {
     }),
   });
 
-  if (m.kind === "commit") {
+  if (m.kind === "worktrees" || (storageOnly && m.kind === "repo")) {
+    if (m.project) out.push({ label: "Open project folder", icon: "folder", tip: m.project, away: true, act: ask({ op: "open-project", project: m.project }) });
+    else out.push({ label: "New worktree…", icon: "plus", away: true, act: ask({ op: "new-worktree", sha: m.head }) });
+    out.push({ section: m.places.length ? "Open worktree" : "No linked worktrees" });
+    for (const place of m.places) out.push({
+      label: place.branch ?? place.path, tip: place.path, icon: "folder", away: true, act: ask({ op: "open-worktree", place }),
+    });
+  } else if (storageOnly && ["branch", "remote", "tag"].includes(m.kind)) {
+    out.push({ section: m.name }, inGraph(), copy("Copy name", m.name));
+    if (m.kind === "branch" && !m.project) out.push({ label: "New worktree…", icon: "plus", away: true, act: ask({ op: "new-worktree", sha: m.sha, name: m.name }) });
+  } else if (m.kind === "commit") {
     out.push({ section: `${short(m.sha)}  ${m.subject ?? ""}` });
     out.push(copy("Copy commit ID", m.sha), copy("Copy subject", m.subject ?? ""));
     const branches = [...new Set(m.branches)];
@@ -89,13 +103,17 @@ function rows(m) {
     if (m.selected && m.selected !== m.sha) out.push({ label: "Compare with selected commit", icon: "graph", rule: true, away: true, act: ask({ op: "compare", sha: m.sha, with: m.selected, tab: m.tab, refocus: m.refocus === true }) });
     // The commit is the tip that was shown: a branch that moved since is not switched to. A branch open in
     // another worktree can't be switched to here, so its checkout is offered in that place.
+    if (storageOnly) {
+      if (!m.project) out.push({ label: "New worktree here…", icon: "plus", away: true, act: ask({ op: "new-worktree", sha: m.sha }) });
+      return out;
+    }
     const switches = m.switches ?? [];
     switches.forEach((b, i) => {
       const named = branches.length > 1 || b.remote, row = named ? { rule: i === 0, tip: b.name } : { rule: i === 0 };
       if (b.checkedOut) out.push({ ...row, label: named ? `Go to open checkout of ${b.name}` : "Go to open checkout", icon: "open", act: ask({ op: "open-checkout", branch: b.name }) });
       else out.push({
-        ...row, label: named ? `Switch to ${b.name}` : "Switch to branch", icon: "check",
-        act: ask(b.remote
+        ...row, icon: "check",
+        ...change(named ? `Switch to ${b.name}` : "Switch to branch", b.remote
           ? { op: "pick-branch", row: b.remote, expect: { ...here, refs: [[b.remote.ref, m.sha]] } }
           : { op: "switch", branch: b.name, expect: { refs: [[`refs/heads/${b.name}`, m.sha]] } }),
       });
@@ -112,9 +130,9 @@ function rows(m) {
     const current = m.name === m.branch, tip = [[`refs/heads/${m.name}`, m.sha]];
     out.push({ section: m.name });
     if (m.checkedOut) out.push({ label: "Go to open checkout", icon: "open", key: current ? null : "S", act: ask({ op: "open-checkout", branch: m.name }) });
-    if (!current) out.push({ label: "Switch to branch", icon: "check", key: m.checkedOut ? null : "S", act: ask({ op: "switch", branch: m.name, expect: { refs: tip } }) });
+    if (!current) out.push({ icon: "check", key: m.checkedOut ? null : "S", ...change("Switch to branch", { op: "switch", branch: m.name, expect: { refs: tip } }) });
     if (m.upstream && !m.gone) {
-      if (current) out.push({ label: `Pull from ${m.upstream}`, icon: "down", act: ask({ op: "pull", expect: here }) });
+      if (current) out.push({ icon: "down", ...change(`Pull from ${m.upstream}`, { op: "pull", expect: here }) });
       else if (m.behind > 0 && m.ahead === 0 && m.remote && m.remoteBranch) {
         out.push({ label: `Fast-forward to ${m.upstream}`, icon: "down", act: ask({ op: "forward", branch: m.name, remote: m.remote, remoteBranch: m.remoteBranch, expect: { refs: tip } }) });
       }
@@ -140,9 +158,11 @@ function rows(m) {
     });
   } else if (m.kind === "remote") {
     out.push({ section: m.name });
-    out.push(m.local
-      ? { label: `Switch to “${m.short}”`, icon: "check", act: ask({ op: "switch", branch: m.short }) }
-      : { label: `Switch to it as “${m.short}”`, icon: "check", act: ask({ op: "track", name: m.name }) });
+    const target = m.local ? ["refs/heads/" + m.short, m.localTip] : ["refs/remotes/" + m.name, m.sha];
+    const expect = m.repo?.root ? { expect: { ...here, refs: [target] } } : {};
+    out.push({ icon: "check", ...(m.local
+      ? change(`Switch to “${m.short}”`, { op: "switch", branch: m.short, ...expect })
+      : change(`Switch to it as “${m.short}”`, { op: "track", name: m.name, ...expect })) });
     out.push(inGraph(true), review("refs/remotes/" + m.name));
     out.push(copy("Copy name", m.name));
     // A fork's branch is in the fork, also when the marks come from its project.
@@ -166,8 +186,8 @@ function rows(m) {
   } else if (m.kind === "stash") {
     const same = { refs: [[m.ref, m.sha]] };
     out.push({ section: m.subject || m.ref });
-    out.push({ label: "Apply", icon: "down", key: "A", act: ask({ op: "stash-apply", ref: m.ref, expect: same }) });
-    out.push({ label: "Apply and drop", icon: "down", act: ask({ op: "stash-pop", ref: m.ref, expect: same }) });
+    out.push({ icon: "down", key: "A", ...change("Apply", { op: "stash-apply", ref: m.ref, expect: same }) });
+    out.push({ icon: "down", ...change("Apply and drop", { op: "stash-pop", ref: m.ref, expect: same }) });
     out.push({
       label: "Drop stash…", icon: "trash", rule: true, away: true,
       act: confirm({
@@ -187,7 +207,7 @@ function rows(m) {
         ? { label: "Unstage", icon: "minus", key, act: ask({ op: "unstage", paths: [m.path], expect: here }) }
         : { label: "Stage", icon: "plus", key, act: ask({ op: "stage", paths: [m.path], expect: here }) });
     }
-    if (m.mark !== "D") out.push({ label: "Open in File Editor", icon: "edit", away: true, act: ask({ op: "edit", path: m.path }) });
+    if (!storageOnly && m.mark !== "D") out.push({ label: "Open in File Editor", icon: "edit", away: true, act: ask({ op: "edit", path: m.path }) });
     // The commits that changed the file. One git doesn't have yet has none.
     if (!m.untracked && !(m.work && m.mark === "A")) out.push({ label: "Open history", icon: "history", away: true, act: ask({ op: "history", path: m.path, tab: m.tab }) });
     out.push(copy("Copy path", m.path));
@@ -203,13 +223,13 @@ function rows(m) {
         request: { ...at, op: "discard", path: m.path, expect: here },
       }),
     });
-    if (m.work) out.push(discardAll(!discardFile));
+    if (m.work && !m.repo) out.push(discardAll(!discardFile));
   } else if (m.kind === "work") {
     out.push({ section: "Uncommitted changes" });
     if (m.unstaged) out.push({ label: "Stage all", icon: "plus", act: ask({ op: "stage", expect: here }) });
     if (m.staged) out.push({ label: "Unstage all", icon: "minus", act: ask({ op: "unstage", expect: here }) });
-    out.push({ label: "Stash all", icon: "stash", rule: true, act: ask({ op: "stash", expect: here }) });
-    if (m.staged || m.unstaged) out.push(discardAll(false));
+    if (!m.repo) out.push({ label: "Stash all", icon: "stash", rule: true, act: ask({ op: "stash", expect: here }) });
+    if (!m.repo && (m.staged || m.unstaged)) out.push(discardAll(false));
   } else if (m.kind === "checkouts") {
     out.push({ section: `Open checkout of ${m.name}` });
     for (const place of m.places) out.push({

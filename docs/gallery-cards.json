@@ -110,10 +110,13 @@
     ]
   },
   "spotify-mini": {
-    "caption": "Control Spotify on your Mac and open your pinned playlists.",
+    "caption": "Control Spotify or Apple Music from the status bar on your Mac.",
+    "heading_size": 88,
     "shots": [
-      {"crop": [300, 42, 846, 861], "at": [620, 52], "width": 570},
-      {"crop": [865, 925, 640, 54], "at": [570, 669], "width": 640}
+      {"crop": [120, 115, 680, 728], "at": [534, 194], "width": 340},
+      {"crop": [880, 115, 680, 728], "at": [894, 194], "width": 340},
+      {"crop": [160, 881, 640, 54], "at": [554, 577], "width": 320},
+      {"crop": [920, 881, 640, 54], "at": [914, 577], "width": 320}
     ]
   },
   "file-explorer": {
@@ -133,7 +136,7 @@
     "caption": "Disguise project names while you share your screen.",
     "shots": [
       {"crop": [91, 57, 366, 517], "at": [599, 104], "width": 353},
-      {"crop": [576, 427, 366, 517], "at": [864, 226], "width": 364}
+      {"crop": [496, 427, 366, 517], "at": [864, 226], "width": 364}
     ]
   }
 }

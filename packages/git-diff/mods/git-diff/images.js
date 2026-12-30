@@ -2,6 +2,7 @@
 import { Buffer } from "buffer";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import { appHome, exec, settings, window } from "herdr";
+import { gitScript } from "./git-guard.js";
 import { sh } from "./sh.js";
 import { oid, sourceEnds } from "./review.js";
 
@@ -37,8 +38,9 @@ if [ "$1" = work ]; then
   path=./$2
   [ -f "$path" ] && [ ! -L "$path" ] || exit 2
   parent=\${path%/*}; parent=\${parent#./}
-  [ "$parent" = . ] && parent=''
-  [ "$(cd -P -- "\${path%/*}" && pwd -P)" = "$(pwd -P)\${parent:+/}$parent" ] || exit 2
+  expected=$(pwd -P)
+  if [ "$parent" != . ]; then expected=\${expected%/}/$parent; fi
+  [ "$(cd -P -- "\${path%/*}" && pwd -P)" = "$expected" ] || exit 2
   size=$(wc -c < "$path")
 else
   id=$(git rev-parse --verify --end-of-options "$2")
@@ -93,8 +95,9 @@ async function thumbnail(file, png, format) {
 export async function load(req, path, side, previous) {
   let file, png;
   try {
-    const r = await sh(["-c", SNAPSHOT, "diff-image", side.spec === null ? "work" : "blob",
-      side.spec ?? path, previous?.asset ? previous.id : "", String(LIMIT)], { cwd: req.root, on: req.on });
+    const args = [SNAPSHOT, "diff-image", side.spec === null ? "work" : "blob",
+      side.spec ?? path, previous?.asset ? previous.id : "", String(LIMIT)];
+    const r = await sh(req.repo ? gitScript(req, ...args) : ["-c", ...args], { cwd: req.root, on: req.on });
     if (r.code === 3) throw new Error("Image exceeds the 5 MiB preview limit");
     if (r.code === 4) throw new Error("Image changed while reading");
     if (r.code) throw new Error("Image could not be read");

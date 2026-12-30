@@ -1,12 +1,14 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, TextareaState } from "gpui-base";
 import { layoutOptions, appHome, checking, closeOverlay, pickFolder, props, readTextFile, settings, shared, setShared, theme, window, writeTextFile } from "herdr";
+import * as alias from "./alias.js";
+import * as repositories from "./repositories.js";
 import * as apps from "./apps.js";
 import { readBirthday, showBirthday } from "./birthday.js";
 import * as C from "./controls.js";
 import { segmented } from "./settings-ui.js";
 import UsageSettings from "./settings.js";
-import { supportsMistral } from "./usage-agents.js";
+import { onlineSupport } from "./usage-agents.js";
 import { button, caption, card, heading, icon, input, row, stepper, toggle } from "./ui.js";
 
 const FILE = "external-apps.json";
@@ -15,6 +17,8 @@ const savedExtensions = () => {
   const extensions = shared(EXTERNAL_EXTENSIONS);
   return Array.isArray(extensions) ? extensions.join(", ") : "";
 };
+// The apps spotify-mini can control, by the values its players.js reads.
+const MUSIC_PLAYERS = [["spotify", "Spotify"], ["apple_music", "Apple Music"]];
 const DIR = "quick-actions.scriptDir", TIMEOUT = "quick-actions.timeoutMin";
 // Whether tabs-names labels its Editor, Files, Search and Git buttons: off unless true.
 const TOOLBAR_LABELS = "tabs-names.toolbarLabels";
@@ -23,8 +27,13 @@ const BIRTHDAY = "holiday-goodies.birthday";
 const DEFAULT_DIR = "~/.config/herdr-app/data/quick-actions/scripts";
 const FEATURES = "powertools.features";
 const featurePrefs = () => shared(FEATURES) ?? layoutOptions();
+// The keys of the Features page. A layout's options can hold others, which are its own.
+const FEATURE_KEYS = ["spotify_mini", "music_player", "machine_stats", "stats_interval", "agent_usage", "database_explorer",
+  "container_discovery", "space_git", "agent_tasks", "issues", "holiday_goodies"];
+const MUSIC_GENERATION = "spotify-mini.generation";
+const musicPlayer = prefs => prefs?.music_player === "apple_music" ? "apple_music" : "spotify";
 const intervals = [["10", "10s"], ["30", "30s"], ["60", "60s"]];
-const sections = { apps: ["External apps", "layers"], features: ["Features", "settings"], quick: ["Quick Actions", "terminal"], usage: ["Agent Usage", "usage"] };
+const sections = { apps: ["External apps", "layers"], features: ["Features", "settings"], repositories: ["Bare repositories", "git-branch"], quick: ["Quick Actions", "terminal"], usage: ["Agent Usage", "usage"] };
 const osNames = { macos: "macOS", linux: "Linux", windows: "Windows" };
 const message = err => String(err?.message ?? err);
 const effectiveTimeout = () => Number(shared(TIMEOUT)) > 0 ? Number(shared(TIMEOUT)) : 30;
@@ -48,8 +57,8 @@ export default class PowerToolsSettings extends View {
     this.birthday = InputState.new({ value: this.birthdayBase, placeholder: "17 May" });
     this.birthday.on("submit", (_e, cx) => this.saveBirthday(cx));
     this.usage = new UsageSettings();
-    this.usage.init(this.section === "usage" ? p : {}, cx, this.handle);
-    this.usage.helpers = { claude: false, pi: false, simple: false, forecast: false, mistral: false };
+    this.usage.init(this.section === "usage" ? p : { overlay: this.overlay }, cx, this.handle);
+    this.usage.helpers = { claude: false, pi: false, simple: false, forecast: false, mistral: false, names: false };
     this.doc = apps.readApps(null);
     if (!checking()) {
       this.load(cx);
@@ -129,17 +138,80 @@ export default class PowerToolsSettings extends View {
     this.save(cx, apps.saveLauncher(this.doc, f.original, entry));
   }
 
-  // The launcher form or the Restore question, when it is on screen.
+  editRepository(original, cx) {
+    const fields = {};
+    for (const [key, label, placeholder] of [
+      ["project", "Project folder", "~/.config/dotfiles"],
+      ["gitDir", "Git directory", "~/.dotfiles"],
+      ["root", "Worktree", "~"],
+    ]) {
+      const state = InputState.new({ value: original ? repositories.display(original[key]) : "", placeholder });
+      state.on("submit", (_e, cx) => this.saveRepository(cx));
+      fields[key] = { label, state };
+    }
+    this.repository = { original, fields };
+    fields.project.state.focus();
+    cx.notify();
+  }
+
+  saveRepository(cx) {
+    const form = this.repository;
+    if (!form || form.saving) return;
+    const values = Object.fromEntries(Object.entries(form.fields).map(([key, f]) => [key, f.state.value()]));
+    const unchanged = () => this.repository === form && Object.keys(values).every(key => form.fields[key].state.value() === values[key]);
+    form.saving = true;
+    cx.spawn(async cx => {
+      form.problem = await repositories.save(values, form.original, unchanged);
+      form.saving = false;
+      if (!form.problem) {
+        this.repository = null;
+        if (this.section === "repositories") this.handle.focus();
+      }
+      cx.notify();
+    });
+  }
+
+  repositoryView(t) {
+    const form = this.repository;
+    if (form) {
+      const box = v_flex().gap(10).text_size(13)
+        .child(heading(t, form.original ? "Edit repository" : "Add repository"))
+        .child(caption(t, "Start agents in the project folder. Git can change files anywhere in the worktree, including outside the project folder."));
+      for (const [key, { label, state }] of Object.entries(form.fields)) {
+        box.child(v_flex().gap(4).child(div().text_size(12).text_color(t.muted).child(label))
+          .child(C.field(t, state, { error: form.problem?.key === key })));
+      }
+      if (form.problem) box.child(caption(t, form.problem.error, t.ansi1));
+      return box.child(h_flex().gap(8).justify_end()
+        .child(button(t, "repo-cancel", "Cancel", form.saving ? null : cx => this.back(cx)))
+        .child(button(t, "repo-save", form.saving ? "Checking…" : "Save repository", form.saving ? null : cx => this.saveRepository(cx), null, true)));
+    }
+    const hidden = shared("names.hidden");
+    const show = path => hidden ? alias.path(repositories.display(path), "~") : repositories.display(path);
+    const rows = repositories.saved().map((entry, i) => row(t, show(entry.project),
+      v_flex().child("Git directory · " + show(entry.gitDir)).child("Worktree · " + show(entry.root)),
+      h_flex().gap(4)
+        .child(button(t, "repo-edit-" + i, "Edit repository…", cx => this.editRepository(entry, cx), "square-pen"))
+        .child(button(t, "repo-forget-" + i, "Forget repository", cx => { repositories.forget(entry); cx.notify(); }, "x"))));
+    rows.push(row(t, "Add a local repository", "Use a separate worktree for files such as dotfiles.",
+      button(t, "repo-add", "Add repository…", cx => this.editRepository(null, cx))));
+    return v_flex().child(heading(t, "External worktrees")).child(card(t, rows))
+      .child(caption(t, "Open the project folder in Herdr. Git shows only tracked files. Forgetting an entry keeps all files."))
+      .child(caption(t, "For linked worktrees, open the bare repository itself in Git. No entry is needed."));
+  }
+
+  // A form or the Restore question on the current page.
   asking() {
-    return this.section === "apps" && Boolean(this.form || (this.doc && this.reset));
+    return this.section === "repositories" ? Boolean(this.repository) : this.section === "apps" && Boolean(this.form || (this.doc && this.reset));
   }
 
   // Escape does what the Cancel button of the form or the question does, so nothing during a
   // save. The field with the keyboard leaves with the form: the dialog takes the keyboard.
   back(cx) {
     if (!this.asking()) return false;
-    if (this.busy) return true;
-    if (this.form) {
+    if (this.section === "repositories" ? this.repository.saving : this.busy) return true;
+    if (this.section === "repositories") this.repository = null;
+    else if (this.form) {
       this.form = null;
       this.error = "";
     } else this.reset = false;
@@ -259,16 +331,17 @@ export default class PowerToolsSettings extends View {
   findUsage(cx) {
     const present = (file, mod = "agent-usage") => readTextFile(`${appHome()}/mods/${mod}/${file}`).then(text => text != null, () => false);
     cx.spawn(async cx => {
-      const [installed, claude, pi, spotify, stats, spaces, simple, forecast, database, list, issues, goodies, mistral] = await Promise.all([
+      const [installed, claude, pi, spotify, stats, spaces, simple, forecast, database, list, issues, goodies, players, support] = await Promise.all([
         present("mod.json"), present("claude-statusline.mjs"), present("pi-quotas.js"),
         present("mod.json", "spotify-mini"), present("mod.json", "machine-stats"), present("mod.json", "spaces-sidebar"), present("compact.js"),
         present("forecast-schedule.js"), present("mod.json", "database-explorer"), present("mod.json", "mark-agents-unread"),
-        present("mod.json", "issues"), present("mod.json", "holiday-goodies"), supportsMistral(readTextFile, `${appHome()}/mods/agent-usage`),
+        present("mod.json", "issues"), present("mod.json", "holiday-goodies"), present("players.js", "spotify-mini"), onlineSupport(readTextFile, `${appHome()}/mods/agent-usage`),
       ]);
       // Agent tasks are drawn by the agents list, or by the spaces sidebar under its spaces.
       this.available = {
         agent_usage: installed,
         spotify_mini: spotify,
+        music_player: spotify && players, // older versions only support Spotify
         machine_stats: stats,
         container_discovery: spaces,
         space_git: spaces,
@@ -278,15 +351,25 @@ export default class PowerToolsSettings extends View {
         holiday_goodies: goodies,
       };
       this.hasUsage = installed;
-      this.usage.helpers = { claude, pi, simple, forecast, mistral };
+      this.usage.helpers = { claude, pi, simple, forecast, ...support };
       if (!installed && this.section === "usage") this.section = "apps";
       cx.notify();
     });
   }
 
   setFeature(key, value) {
-    // Merge with the current choices in case two settings dialogs are open.
-    setShared(FEATURES, { ...shared(FEATURES), [key]: value });
+    // Merge with the current choices in case two settings dialogs are open. The first choice also keeps
+    // those that show here from the layout's options: once there is a shared object, nothing reads them.
+    const prefs = shared(FEATURES) ?? Object.fromEntries(Object.entries(layoutOptions() ?? {}).filter(([name]) => FEATURE_KEYS.includes(name)));
+    setShared(FEATURES, { ...prefs, [key]: value });
+  }
+
+  // The player's commands wait in a queue, which this number ends. Without it, a choice that goes to
+  // another app and back before the player looks would leave them waiting.
+  setMusicPlayer(value) {
+    if (value === musicPlayer(featurePrefs())) return;
+    setShared(MUSIC_GENERATION, (Number(shared(MUSIC_GENERATION)) || 0) + 1);
+    this.setFeature("music_player", value);
   }
 
   saveBirthday(cx) {
@@ -336,6 +419,12 @@ export default class PowerToolsSettings extends View {
         h_flex().gap(6).items_center().child(div().w(130).child(input(t, this.birthday)))
           .child(button(t, "save-birthday", "Apply", cx => this.saveBirthday(cx)))));
     }
+    const music = [];
+    if (this.platform === "macos" && this.available?.spotify_mini && this.available.music_player && prefs.spotify_mini !== false) {
+      music.push(row(t, "Music app", "The app the status bar and the player control on this Mac.",
+        segmented(t, "music-player", MUSIC_PLAYERS, musicPlayer(prefs),
+          value => this.setMusicPlayer(value))));
+    }
     return v_flex().w_full().gap(22)
       .child(v_flex().w_full().child(heading(t, "Sidebar")).child(card(t, [
         feature("agent_usage", "Agent Usage", "Show the widget and check usage limits."),
@@ -345,13 +434,14 @@ export default class PowerToolsSettings extends View {
         feature("agent_tasks", "Agent tasks", "Show each agent's task list under it, in the agents list or under its space, read from its session log."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Right panel")).child(card(t, [
-        feature("issues", "Issues", "Show the open GitHub issues of the focused repository. Needs gh."),
+        feature("issues", "Issues", "Show the open issues of the focused repository. Needs gh for GitHub, or tea for Forgejo."),
         feature("database_explorer", "Database Explorer", "Browse local databases and run SQL in the current space."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Tabs and pane headers")).child(card(t, tabs))
         .when(festive && Boolean(this.birthdayError), el => el.child(caption(t, this.birthdayError, t.ansi1))))
       .child(v_flex().w_full().child(heading(t, "Status bar")).child(card(t, [
-        feature("spotify_mini", "Spotify Mini", "Show playback controls and enable the player and its shortcuts."),
+        feature("spotify_mini", "Mini Music", "Show playback controls and enable the player and its shortcuts."),
+        ...music,
       ])).child(caption(t, "Turning a feature off stops its background work across layouts. Commands already running can finish.")));
   }
 
@@ -384,6 +474,7 @@ export default class PowerToolsSettings extends View {
     const edge = compact ? 16 : 22;
     const body = v_flex().px(compact ? 14 : 28).pt(usage ? edge : 18).pb(edge).gap(18);
     if (this.section === "features") body.child(this.features(t));
+    else if (this.section === "repositories") body.child(this.repositoryView(t));
     else if (this.section === "quick") body.child(this.quick(t));
     else if (usage) body.child(this.usage.content(t, cx));
     else {
@@ -412,7 +503,7 @@ export default class PowerToolsSettings extends View {
         .child(v_flex().flex_none().px(compact ? 14 : 28).pt(edge).gap(12)
           .child(header).when(usage && compact, head => head.child(this.usage.tabs(t))))
         // The bar shows as long as there is more than fits, so people see that the page scrolls.
-        .child(div().id("body-" + this.section + (usage ? "-" + this.usage.pageId() : this.form ? "-form" : ""))
+        .child(div().id("body-" + this.section + (usage ? "-" + this.usage.pageId() : (this.section === "repositories" ? this.repository : this.form) ? "-form" : ""))
           .flex_1().min_w(0).min_h(0).overflow_y_scrollbar().mode("always").child(body)));
   }
 }

@@ -9,7 +9,9 @@ Turn features on and off and configure project menu apps, Quick Actions and tab 
 Open an 880 px dialog, up to 620 px tall or 85% of a shorter window. Keep the title on one line. Use a 212 px section list on the left, narrowing to 174 px below 700 px. Scroll the right page independently, with its title and the close button in place above it, and show its scrollbar whenever there is more than fits. Group settings in rounded cards with short headings, muted descriptions and controls that wrap when narrow.
 
 - **External apps** lists enabled launchers in menu order, switches and reorder arrows. Its File Explorer field lists extensions to open with the system default app on double-click.
-- **Features** controls Agent Usage, Machine Stats, Docker and DDEV in Spaces, Agent tasks and Spotify Mini in shared `powertools.features`. Offer 10, 30 and 60 seconds for Stats refresh while Machine Stats is enabled. Show unavailable packages and platform requirements in place of their switches. Group the switches by the part of the window they change: the sidebar, the right panel, tabs and pane headers, and the status bar. **Toolbar labels** is under tabs and pane headers.
+- **Features** controls Agent Usage, Machine Stats, Docker and DDEV in Spaces, Agent tasks and Mini Music in shared `powertools.features`. On macOS, let people choose Spotify or Apple Music under **Music app** while Mini Music is on. Offer 10, 30 and 60 seconds for Stats refresh while Machine Stats is enabled. Show unavailable packages and platform requirements in place of their switches. Group the switches by the part of the window they change: the sidebar, the right panel, tabs and pane headers, and the status bar. **Toolbar labels** is under tabs and pane headers.
+- **Bare repositories** adds, edits and forgets local project folders with separate Git directories and worktrees. Warn that Git can change files outside the project folder. Keep filesystem roots and network paths intact when removing extra separators. Validate all three paths before saving in shared `git-panel.repositories`. Keep edits made during validation and ask the user to save again. Keep the files untouched.
+
 - **Quick Actions** shows the script directory and the background timeout in minutes, between a − and a + button.
 - **Agent Usage** keeps Subscriptions, Collection, Models and Forecast visible above the scrolling page. Show the section only when the mod is installed.
 
@@ -19,7 +21,7 @@ Open **Power Tools Settings…** from the palette. Tab and Shift-Tab move focus.
 
 Enable, disable and reorder apps, edit a custom launcher or restore presets after confirmation. Pick the script folder with the system picker. Change the timeout by 5 minutes a press, and by 1 below 5. Save each press and use it for future jobs.
 
-The **Settings…** button in either Agent Usage view opens its section directly. Show the same setup instructions, quota sources, account confirmations and online status as standalone Agent Usage. Keep **Show**, **Check online** and agent collection independent. Offer one weekly schedule across agents, with multiple active periods and days off. Preserve price drafts when switching models, tabs or sections until the dialog closes.
+The **Settings…** button in either Agent Usage view opens its section directly. For Vibe sign-in, close Settings and the view that opened it so the local sign-in space is visible. Show the same setup instructions, quota sources, account confirmations and online status as standalone Agent Usage. Keep **Show**, **Check online** and agent collection independent. Offer one weekly schedule across agents, with multiple active periods and days off. Preserve price drafts when switching models, tabs or sections until the dialog closes.
 
 ## Built from
 
@@ -29,7 +31,7 @@ Check for the `agent-usage` manifest and each installed helper. Show the Simple 
 
 ## Watch out
 
-Herdr imports only from the current mod. Ship identical copies of the shared Agent Usage controls and preference readers in both packages. Settings reads shared results and launches no collector. Claude, Codex, Copilot, Mistral Vibe and Antigravity online checks each default to off. Make their scope on connected machines clear. Hide private folders on screen in Hide Names mode while copying the full paths.
+Herdr imports only from the current mod. Ship identical copies of the shared Agent Usage controls and preference readers in both packages. Settings reads shared results and launches no collector. Check the installed Agent Usage registry before offering Claude or Mistral online checks. For an older package, show an update hint and keep Claude’s offline controls available. Claude, Codex, Copilot, Mistral Vibe and Antigravity online checks each default to off. Make their scope on connected machines clear. Hide private folders on screen in Hide Names mode while copying the full paths.
 
 Preserve other platforms’ launcher definitions. Leave a changed file untouched if an expected-text write fails. A missing helper should offer an update instead of a broken command.
 
