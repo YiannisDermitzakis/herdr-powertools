@@ -14,7 +14,7 @@ It takes about ten minutes. It builds the sandbox from nothing (deleting the las
 
 It needs macOS, Herdr installed with `herdr-app` and `hc` on the `PATH`, `python3` with [Pillow](https://python-pillow.org), `node`, `rg`, `git`, `rsync`, `cwebp` (`brew install webp`) and Go 1.26 or newer, which the database step uses to build herdr-db. The shots are 2220×1410, taken on a display of one pixel a point: on a Retina display a shot has twice the pixels, and the boxes in `pictures.json` no longer fit.
 
-Then look at what changed (`git status docs/images`) before committing: the times, the figures and the newest commits in the pictures differ from run to run.
+Then look at what changed (`git status docs/images`) before committing: the times, figures and commit IDs differ from run to run. The graph uses sample authors and subjects. Keep some subjects short enough to show their IDs.
 
 For the indent-guide picture, set `HERDR_SHOTS_APP` to the absolute path of the patched Herdr executable when running `build.sh` or `retake.sh`. The sandbox links that binary for both the window and CLI. It picks up a local release at `build/Herdr Power Tools.app` automatically, but only when its version is the installed Herdr's: an older build is passed over, and `build.sh` says so. `HERDR_SHOTS_APP` may also name the installed Herdr itself (`/Applications/Herdr.app/Contents/MacOS/Herdr`), to be sure no local build is used: that counts as stock. With stock Herdr, the full retake preserves the published native guide picture and retakes the others. The `guides` step stages two same-named files and a wrapped line indented with literal tabs; since closing an editor's last file closes its pane, it splits the editor in again before and after.
 
@@ -43,12 +43,12 @@ quit_sandbox            # close the window and stop its core
 | `launch.sh` | Starts the sandbox's Herdr with a clean environment |
 | `scene.sh` | The scene every picture starts from |
 | `shoot.sh` | The raw shots, in steps: `diff images editor guides split files search goto issues switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers` |
-| `spotify-osascript.sh` | The sandbox substitute for Spotify's macOS scripting helper. The Spotify step stages [Stargazer by Bird of Prey](https://open.spotify.com/track/1gWKIOySPIvxvV3GwGA5Rf), with its public Spotify cover and two fictional pins. It captures the player and both transport states. Other steps see a closed player. |
+| `spotify-osascript.sh` | The sandbox substitute for both macOS music helpers. The `spotify` step shows [Stargazer by Bird of Prey](https://open.spotify.com/track/1gWKIOySPIvxvV3GwGA5Rf) playing in Spotify and paused in Apple Music. Both use the public Spotify cover and fictional playlists. Other steps see a closed player. |
 | `pictures.json` | Every picture: its canvas, and which parts of which shots go where |
 | `frame.py` | Draws them: the backdrop, each part as a card with rounded corners, a hairline and a shadow |
 | `make.sh` | Runs `frame.py`, then saves each picture as lossless WebP in `docs/images/` |
 | `lines.py` | Prints a shot's long one-pixel lines, which are the borders of its panes and panels: for reading a crop box |
-| `gen-usage.mjs` | Fake usage for the Usage pictures, made relative to now: a year of Claude and Codex sessions, this month's Copilot sessions and one live one, and a year of Copilot's monthly quota readings |
+| `gen-usage.mjs` | Demo usage for Claude, Codex and Copilot, plus daily totals for Mistral Vibe, OpenCode and Antigravity CLI |
 | `stage/` | A mod put in the sandbox only: it sets shared state, opens overlays and runs commands, as told in a JSON file |
 | `split/` | The two files of the editor's two-sides picture, a rate limiter and its test: copied into the sandbox for the `split` step and taken away after it |
 | `agents/` | The stand-in agents: a screen each, printed by `run.sh`, which also reports the agent's status |
@@ -82,6 +82,7 @@ A change to a zoom, to a panel's width or to how a pane is split moves the boxes
 - **A pointer over the window leaves hover marks** in the shots, and they stay once the window is minimized. If a shot shows one, take the pointer away from the screen's bottom right corner and run the step again in a fresh sandbox.
 - **The usage widget sits above the sidebar's lists**, so the crop boxes of the `sidebar`, `stats` and `agents` shots start under it. Its block grows from 62 px to 84 px for three agents only after the widget's own poll. All three steps set it to 84 px first (`widget_grown`). A box that starts higher has the widget's last row ("tight: heading for …") as the top of its card. When the widget gets another row or height, measure those boxes again.
 - **The Usage dialog keeps its layout through a zoom change:** close it and open it again.
+- The `usage` step selects **30 days** and folds the groups in **Models** so all six logos fit. It checks the first saved scan for missing agents. It hides the limits for the close view of **Models**, then restores them. Run `./make.sh usage usage-whole` to frame both pictures.
 - The `agents` step selects **Under their spaces** and captures the Power Tools options under Look. It gives the first demo agent a two-task Claude checklist and a working helper. A second helper waits inside the folded Lab folder. On exit the script removes the demo session record, ends both helpers and restores the settings. Run `./make.sh agents-under-spaces` to frame both shots.
 - **The database step** builds herdr-db with Go 1.26 or newer and seeds the sandbox panel with a temporary SQLite catalog.
 - **The diff step selects Split explicitly.** It produces the same layout if the step is run again in the same sandbox.

@@ -28,10 +28,14 @@ export const OMP_QUOTA_NETWORK = "agent-usage.ompQuotaNetwork";
 export const ACCOUNT_NAMES = "agent-usage.accountNames";
 
 // Either mod can be upgraded independently. Check the other copy of the registry.
-const registryHas = key => (readTextFile, dir) =>
-  readTextFile(dir + "/usage-agents.js").then(text => text?.includes(key) === true, () => false);
-export const supportsMistral = registryHas(MISTRAL_QUOTA_NETWORK);
-export const supportsNames = registryHas(ACCOUNT_NAMES);
+export async function onlineSupport(readTextFile, dir) {
+  const text = await readTextFile(dir + "/usage-agents.js").catch(() => null);
+  return {
+    mistral: text?.includes(MISTRAL_QUOTA_NETWORK) === true,
+    claudeOnline: text?.includes(CLAUDE_QUOTA_NETWORK) === true,
+    names: text?.includes(ACCOUNT_NAMES) === true,
+  };
+}
 
 export const AGENTS = [
   { id: "claude", name: "Claude", long: "Claude Code", icon: "icons/claude.svg", files: "~/.claude/projects",
@@ -41,7 +45,7 @@ export const AGENTS = [
   { id: "copilot", name: "Copilot", long: "GitHub Copilot CLI", icon: "icons/copilot.svg", tint: true, files: "~/.copilot/session-state",
     limit: "Newest monthly quota across machines", window: "month", cost: "requests" },
   { id: "mistral", name: "Mistral", long: "Mistral Vibe", icon: "mods/agent-usage/mistral.svg",
-    files: "~/.vibe/logs/session/unified", limit: "Monthly Vibe allowance via online checks", window: "month", cost: "none" },
+    files: "~/.vibe/logs/session/unified", limit: "Vibe limits via online checks", window: "month", cost: "none" },
   { id: "opencode", name: "OpenCode", long: "OpenCode", icon: "icons/opencode.svg", tint: true,
     files: "~/.local/share/opencode", cost: "usd" },
   { id: "agy", name: "Agy", long: "Antigravity CLI", icon: "icons/antigravity.svg", files: "~/.gemini/antigravity-cli/brain",

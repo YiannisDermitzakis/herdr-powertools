@@ -35,7 +35,7 @@ The full layout also includes Back and forward from PostHog/herdr and Quick
 Actions from dougcunha/herdr-mods. Each is distributed under its MIT license
 in the corresponding mod folder.
 
-Spotify Mini adapts the macOS notification listener from
+Mini Music adapts the macOS notification listener from
 jeffarese/herdr-spotify. Its MIT license is included in
 packages/spotify-mini/mods/spotify-mini/LICENSE.
 The Spotify wordmark and its icon are Spotify trademarks. The player logo

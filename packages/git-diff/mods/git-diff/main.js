@@ -43,7 +43,8 @@ import * as history from "./history.js";
 import * as review from "./review.js";
 import * as syntax from "./syntax.js";
 import * as wrap from "./wrap.js";
-import { guard } from "./git-guard.js";
+import { guard, gitArgs, gitScript } from "./git-guard.js";
+import { directoryPrefix } from "./git-path.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 import * as C from "./controls.js";
@@ -72,6 +73,7 @@ const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhites
 // On Windows a whole command line is at most 32,767 characters, which a big hunk outgrows: there
 // the hunk goes in a file of the app's, which git reads.
 const APPLY_FILE = 'f=$1; shift; git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" - < "$f"';
+const scriptArgs = (req, ...args) => req.repo ? gitScript(req, ...args) : ["-c", ...args];
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
 const INDEX_CHANGED = "git-panel.index-changed";
 const staging = new Set();
@@ -192,22 +194,23 @@ export default class GitDiff extends View {
   }
 
   git(args) {
-    return exec("git", [...READ, ...args], { cwd: this.req.root, on: this.req.on });
+    return this.gitOf(this.req, args);
   }
 
   // The same for the request `req`, which may no longer be the one shown when it answers.
-  gitOf(req, args) {
-    return exec("git", [...READ, ...args], { cwd: req.root, on: req.on });
+  async gitOf(req, args) {
+    const prefix = req.repo ? gitArgs(req.repo, req.root, req.on) : [];
+    return exec("git", [...prefix, ...READ, ...args], { cwd: req.root, on: req.on });
   }
 
   // A request from the Git panel, or the one kept from last time.
   take(o, cx) {
-    const same = o.source.kind !== "branch" && this.req && this.req.root === o.root && (this.req.on ?? null) === (o.on ?? null) && sourceKey(this.req.source) === sourceKey(o.source);
+    const same = o.source.kind !== "branch" && this.req && this.req.root === o.root && this.req.repo?.gitDir === o.repo?.gitDir && (this.req.on ?? null) === (o.on ?? null) && sourceKey(this.req.source) === sourceKey(o.source);
     // The way back from a file's history is what the pane showed before it.
     const past = o.source.kind === "history";
     if (!past) this.before = null;
     else if (this.req && this.req.source.kind !== "history") this.before = { ...this.req, path: this.cur?.path ?? null, group: this.cur?.group ?? null, scope: this.scope };
-    this.req = { root: o.root, on: o.on ?? null, source: o.source };
+    this.req = { root: o.root, ...(o.repo && { repo: o.repo }), on: o.on ?? null, source: o.source };
     this.scope = o.scope ?? "auto"; this.range = null; this.error = null;
     this.actionError = null;
     this.reviewKey = o.source.kind === "branch" ? review.storeKey(this.req) : null;
@@ -222,7 +225,7 @@ export default class GitDiff extends View {
   }
 
   watch(cx) {
-    const root = ["work", "history"].includes(this.req?.source.kind) && !this.req.on ? this.req.root : null;
+    const root = ["work", "history"].includes(this.req?.source.kind) && !this.req.on && !this.req.repo ? this.req.root : null;
     if (this.watching === root) return;
     this.watched?.cancel?.();
     this.watching = root;
@@ -248,7 +251,7 @@ export default class GitDiff extends View {
     // A reading that took long is not started again at once: in a big repository an agent at
     // work changes files all the time, and the readings would run back to back.
     if (Date.now() - (this.listedAt ?? 0) < (this.cost ?? 0) * 4) return;
-    if (this.stale || (this.req.on && Date.now() - (this.listedAt ?? 0) > THERE_EVERY)) {
+    if (this.stale || ((this.req.on || this.req.repo) && Date.now() - (this.listedAt ?? 0) > THERE_EVERY)) {
       // A history that was not read (the read failed, or there was no commit yet) is read
       // again as a whole. One that was read is only looked at (peek()), and not while a read
       // is under way: the change stays to be seen at the next tick.
@@ -291,7 +294,7 @@ export default class GitDiff extends View {
     if (s.kind === "work") {
       const [staged, unstaged, fresh, branch, tip] = await Promise.all([
         files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
-        this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
+        req.repo ? { stdout: "" } : this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
         this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
         this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
       ]);
@@ -350,7 +353,7 @@ export default class GitDiff extends View {
 
   // git's empty tree, which a first commit is compared with.
   async emptyTree(req) {
-    const key = `${req.on ?? ""}|${req.root}`;
+    const key = `${req.on ?? ""}|${req.root}|${req.repo?.gitDir ?? ""}`;
     if (this.empty?.key !== key) this.empty = { key, tree: (await this.gitOf(req, ["hash-object", "-t", "tree", "/dev/null"])).stdout.trim() };
     return this.empty.tree;
   }
@@ -358,6 +361,7 @@ export default class GitDiff extends View {
   // What is not committed in the file, against the last commit: { path, mark, add, del }, or
   // null. Staged or not, as one change.
   async uncommitted(req, path) {
+    if (req.repo && !req.repo.root) return null;
     const args = ["HEAD", "--", path];
     const [names, stats] = await Promise.all([this.gitOf(req, [...DIFF, "--name-status", "-z", ...args]), this.gitOf(req, [...DIFF, "--numstat", "-z", ...args])]);
     if (names.code !== 0 || stats.code !== 0) return null;
@@ -499,7 +503,7 @@ export default class GitDiff extends View {
     if (!f || !s || s.kind === "history" || f.group === "untracked") return null;
     if (s.kind === "work" && f.mark === "A") return null;
     const at = s.kind === "commit" ? s.sha : s.kind === "compare" ? s.to : s.kind === "branch" ? this.range?.tip : null;
-    return { root: r.root, on: r.on, source: { kind: "history", path: f.path, ...(at ? { at } : {}) } };
+    return { root: r.root, ...(r.repo && { repo: r.repo }), on: r.on, source: { kind: "history", path: f.path, ...(at ? { at } : {}) } };
   }
 
   // Every file, in the order drawn, each with its group.
@@ -528,7 +532,7 @@ export default class GitDiff extends View {
         raw = JSON.stringify(pictures.map(p => [p.label, p.id, p.error]));
         parsed = { binary: true, hunks: [] };
       } else if (s.kind === "work" && f.untracked) {
-        raw = await readTextFile(`${req.root}/${f.path}`, { on: req.on });
+        raw = await readTextFile(directoryPrefix(req.root) + f.path, { on: req.on });
         parsed = raw === null ? { note: "This file can't be shown (too large, or gone)", failed: true } : raw.includes("\0") ? { binary: true, hunks: [] } : diff.added(raw);
       } else if (cur.group === "untracked") {
         const r = await this.gitOf(req, ["show", `${s.sha}^3:${f.path}`]);
@@ -646,7 +650,7 @@ export default class GitDiff extends View {
     this.gapBusy = { doc, hunk: row.hunk };
     cx.spawn(async (cx) => {
       try {
-        const result = await sh(["-c", READ_CONTEXT, "git-diff-context", doc.oldBlob, String(first), String(last)], { cwd: req.root, on: req.on });
+        const result = await sh(scriptArgs(req, READ_CONTEXT, "git-diff-context", doc.oldBlob, String(first), String(last)), { cwd: req.root, on: req.on });
         const lines = result.stdout.replace(/\n$/, "").split("\n");
         if (result.code !== 0 || lines.length !== count) throw new Error("Couldn't read the unchanged lines from Git.");
         if (this.doc !== doc || this.req !== req) return;
@@ -664,7 +668,7 @@ export default class GitDiff extends View {
   stageHunk(doc, index, cx) {
     const req = this.req, cur = this.cur, stage = doc.stage, patch = stage?.patches[index];
     if (this.doc !== doc || this.whole || req?.source.kind !== "work" || !patch || this.hunkBusy) return;
-    const key = JSON.stringify([req.on, req.root]);
+    const key = JSON.stringify([req.on, req.root, req.repo?.gitDir]);
     if (staging.has(key)) { this.actionError = "A hunk is already being staged in this checkout."; cx.notify(); return; }
     const staged = cur.group === "staged";
     const git = (args) => this.gitOf(req, args);
@@ -674,7 +678,7 @@ export default class GitDiff extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const why = await guard(req.root, req.on, git, stage.expect);
+        const why = await guard(req.root, req.on, git, stage.expect, true, req.repo);
         if (why) throw new Error(why);
         const now = await git(patchArgs(staged ? ["--cached"] : [], CONTEXT, cur.path));
         if (now.code !== 0 || now.stdout !== stage.raw) throw new Error("The file changed. Review the refreshed diff and try again.");
@@ -684,11 +688,11 @@ export default class GitDiff extends View {
           const dir = `${appHome()}/data/git-diff`, file = `${dir}/hunk-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.patch`;
           await mkdir(dir, { recursive: true });
           await writeFile(file, patch);
-          try { result = await sh(["-c", APPLY_FILE, "git-diff-apply", file, ...reverse], { cwd: req.root, on: req.on }); }
+          try { result = await sh(scriptArgs(req, APPLY_FILE, "git-diff-apply", file, ...reverse), { cwd: req.root, on: req.on }); }
           finally { await unlink(file).catch(() => {}); }
-        } else result = await sh(["-c", APPLY, "git-diff-apply", patch, ...reverse], { cwd: req.root, on: req.on });
+        } else result = await sh(scriptArgs(req, APPLY, "git-diff-apply", patch, ...reverse), { cwd: req.root, on: req.on });
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Git could not apply the hunk to the index.");
-        setShared(INDEX_CHANGED, { root: req.root, on: req.on, at: Date.now() });
+        setShared(INDEX_CHANGED, { root: req.root, on: req.on, ...(req.repo && { repo: req.repo }), at: Date.now() });
       } catch (e) {
         if (this.req === req && this.cur === cur) this.actionError = String(e?.message ?? e);
       } finally {
@@ -716,7 +720,7 @@ export default class GitDiff extends View {
 
   key(f) {
     const r = this.req;
-    return `${r.on ?? ""}|${r.root}|${sourceKey(r.source)}|${f.group}|${f.path}`;
+    return `${r.on ?? ""}|${r.root}|${r.repo ? r.repo.gitDir + "|" : ""}${sourceKey(r.source)}|${f.group}|${f.path}`;
   }
 
   // A commit never changes; an uncommitted file is still as it was viewed while it adds and
@@ -798,10 +802,10 @@ export default class GitDiff extends View {
 
   reviewNotes(choices) {
     if (!this.range) return;
-    const { root, on, source } = this.req, { tip, fork, from } = this.range;
+    const { root, on, source, repo } = this.req, { tip, fork, from } = this.range;
     const file = this.file();
     openOverlay({ mod: MOD, kind: "dialog", width: 550, height: choices ? 250 : 429, props: {
-      reviewNotes: { key: this.reviewKey, root, on, source, tip, fork, from,
+      reviewNotes: { key: this.reviewKey, root, on, source, ...(repo && { repo }), tip, fork, from,
         ...(choices ? { choices, path: file.path, signature: file.signature } : {}) },
     } });
   }
@@ -925,7 +929,7 @@ export default class GitDiff extends View {
   // The file as it is now, in the tab's editor, at the first line that changed.
   edit() {
     const f = this.file(), r = this.req;
-    if (!f || !this.tab) return;
+    if (!f || !this.tab || (r.repo && !r.repo.root)) return;
     const here = panes().filter((p) => p.tab === this.tab), editor = here.find((p) => p.mod === EDITOR);
     const me = here.find((p) => p.mod === MOD) ?? here[0];
     if (!editor && !me) return;
@@ -933,7 +937,7 @@ export default class GitDiff extends View {
     const line = first?.next ?? null;
     // In a history, the file by the name it has now, whatever it was called in the commit shown.
     const path = r.source.kind === "history" ? r.source.path : f.path;
-    setShared(`${EDITOR}.open`, { tab: this.tab, path: `${r.root}/${path}`, on: r.on ?? null, at: Date.now(), ...(line && r.source.kind === "work" ? { select: { line, start: 0, end: 0 } } : {}) });
+    setShared(`${EDITOR}.open`, { tab: this.tab, path: directoryPrefix(r.root) + path, on: r.on ?? null, at: Date.now(), ...(line && r.source.kind === "work" ? { select: { line, start: 0, end: 0 } } : {}) });
     if (editor) run("pane.focus", { pane: editor.pane });
     else run("pane.split", { pane: me.pane, direction: "down", mod: EDITOR, props: { tab: this.tab } });
   }
@@ -975,7 +979,7 @@ export default class GitDiff extends View {
   showing() {
     const r = this.req, ask = this.error == null && this.want?.path ? this.want : null;
     const f = ask ? { group: ask.group ?? "files", path: ask.path } : this.cur;
-    return r && f ? { root: r.root, on: r.on ?? null, source: r.source.kind === "branch" ? null : sourceKey(r.source), group: f.group, path: f.path } : null;
+    return r && f ? { root: r.root, ...(r.repo && { repo: r.repo }), on: r.on ?? null, source: r.source.kind === "branch" ? null : sourceKey(r.source), group: f.group, path: f.path } : null;
   }
 
   // Says it when it is another file than the last time: a write to shared state draws every mod
@@ -1183,7 +1187,7 @@ export default class GitDiff extends View {
     const s = this.req?.source, all = this.all(), seen = all.filter((f) => this.isViewed(f)).length;
     const past = s?.kind === "history", h = past ? this.hist : null, dir = past ? parent(String(s.path)) : "";
     const title = !s ? "Diff" : past ? base(String(s.path)) : s.kind === "work" ? "Uncommitted changes" : s.kind === "branch" ? review.branchName(s.branch) : s.title || (s.kind === "compare" ? `${String(s.from).slice(0, 7)} → ${String(s.to).slice(0, 7)}` : s.sha.slice(0, 7));
-    const sub = !s ? "" : past ? `History${dir ? ` · ${dir}` : ""}` : s.kind === "work" ? base(this.req.root) : s.kind === "branch" ? "against " + review.branchName(s.base) : s.sub ?? "";
+    const sub = !s ? "" : past ? `History${dir ? ` · ${dir}` : ""}` : s.kind === "work" ? base(this.req.repo?.project ?? this.req.root) : s.kind === "branch" ? "against " + review.branchName(s.base) : s.sub ?? "";
     const mode = this.layout(), compact = this.width() < 490;
     const layouts = [["unified", "Unified", { icon: ICON("unified"), tip: "Show one column (S)" }], ["split", "Split", { icon: ICON("split"), tip: "Show side by side (S)" }]];
     if (this.canSlide()) layouts.push(["slider", "Slider", { tip: "Drag to compare the images (S)" }]);
@@ -1302,7 +1306,7 @@ export default class GitDiff extends View {
       .when(rows.length > 1 && !compact, (e) => e
         .child(this.button(t, "gd-newer", CHROME("chevron-left"), "The newer commit (K)", "prev"))
         .child(this.button(t, "gd-older", CHROME("chevron-right"), "The older commit (J)", "next")))
-      .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", CHROME("square-pen"), "Open the file as it is now in the editor (O)", "edit")))
+      .when(f.mark !== "D" && (!this.req?.repo || this.req.repo.root), (e) => e.child(this.button(t, "gd-edit", CHROME("square-pen"), "Open the file as it is now in the editor (O)", "edit")))
       .when(Boolean(this.doc?.hunks.length), (e) => e.child(this.button(t, "gd-wrap", null,
         this.wrap ? "Don't wrap long lines" : "Wrap long lines", "wrap", { label: "Wrap", on: this.wrap })));
   }
@@ -1329,7 +1333,7 @@ export default class GitDiff extends View {
       .when(all.length > 1 && !compact, (e) => e
         .child(this.button(t, "gd-prev", CHROME("chevron-left"), "The previous file (K)", "prev"))
         .child(this.button(t, "gd-next", CHROME("chevron-right"), "The next file (J)", "next")))
-      .when(f.mark !== "D", (e) => e.child(this.button(t, "gd-edit", CHROME("square-pen"), "Open the file in the editor (O)", "edit")))
+      .when(f.mark !== "D" && (!this.req?.repo || this.req.repo.root), (e) => e.child(this.button(t, "gd-edit", CHROME("square-pen"), "Open the file in the editor (O)", "edit")))
       .when(Boolean(this.historyOf(f)), (e) => e.child(this.button(t, "gd-history", CHROME("clock"), "Show the commits that changed this file (H)", "history")))
       .when(Boolean(this.doc?.hunks.length), (e) => e.child(this.button(t, "gd-wrap", null,
         this.wrap ? "Don't wrap long lines" : "Wrap long lines", "wrap", { label: "Wrap", on: this.wrap })))

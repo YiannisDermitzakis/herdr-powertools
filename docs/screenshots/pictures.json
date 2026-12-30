@@ -17,9 +17,10 @@
     },
     "spotify-mini": {
       "cards": [
-        {"src": "raw/spotify-player.png", "crop": [650, 237, 920, 936], "at": [300, 42], "scale": 0.92},
-        {"src": "raw/spotify-bar.png", "crop": [1396, 1356, 640, 54], "at": [865, 925]},
-        {"src": "raw/spotify-paused.png", "crop": [1396, 1356, 640, 54], "at": [175, 925]}
+        {"src": "raw/spotify-player.png", "crop": [1356, 614, 680, 728], "at": [120, 115], "radius": 16},
+        {"src": "raw/music-player.png", "crop": [1356, 614, 680, 728], "at": [880, 115], "radius": 16},
+        {"src": "raw/spotify-bar.png", "crop": [1396, 1356, 640, 54], "at": [160, 881]},
+        {"src": "raw/music-paused.png", "crop": [1396, 1356, 640, 54], "at": [920, 881]}
       ]
     },
     "powertools-settings": {
@@ -62,15 +63,17 @@
       ]
     },
     "usage": {
+      "canvas": [1680, 1216],
       "cards": [
-        {"src": "raw/usage-top.png", "crop": [342, 49, 1536, 1311], "at": [72, 70], "radius": 10},
-        {"src": "raw/widget.png", "crop": [0, 115, 725, 210], "at": [883, 816], "radius": 14}
+        {"src": "raw/usage-top.png", "crop": [342, 49, 1536, 733], "at": [72, 70], "radius": 10},
+        {"src": "raw/widget.png", "crop": [0, 115, 725, 210], "at": [111, 887], "radius": 14},
+        {"src": "raw/usage-models.png", "crop": [1586, 300, 632, 360], "at": [937, 786], "radius": 14}
       ]
     },
     "usage-whole": {
       "canvas": [1680, 1470],
       "cards": [
-        {"src": "raw/usage-whole.png", "crop": [406, 49, 1408, 1311], "at": [136, 80], "radius": 10}
+        {"src": "raw/usage-whole.png", "crop": [454, 49, 1312, 1311], "at": [184, 80], "radius": 10}
       ]
     },
     "usage-simple": {
@@ -195,7 +198,7 @@
     "hide-names": {
       "cards": [
         {"src": "raw/hero.png", "crop": [0, 0, 1015, 567], "at": [90, 56], "radius": 13, "lights": [16, 21, 12, 20]},
-        {"src": "raw/hidden.png", "crop": [0, 0, 1015, 567], "at": [575, 426], "radius": 13, "lights": [16, 21, 12, 20]}
+        {"src": "raw/hidden.png", "crop": [0, 0, 1095, 567], "at": [495, 426], "radius": 13, "lights": [16, 21, 12, 20]}
       ]
     }
   }

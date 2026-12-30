@@ -100,7 +100,7 @@ export default class WorkspaceStatus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
-  // names: this part of the status row stays visible when Spotify Mini is hidden.
+  // names: this part of the status row stays visible when Mini Music is hidden.
   // Remember each switch-off even if it happens entirely within a Spotify command.
   noteSpotifySwitch() {
     const on = (shared("powertools.features") ?? layoutOptions()).spotify_mini !== false;
